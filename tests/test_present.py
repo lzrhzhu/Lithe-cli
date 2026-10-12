@@ -9,7 +9,7 @@ from lithe_cli.ttui import (
     sidebar_markup,
 )
 from lithe_cli.ttui_render import prompt_info_text
-from lithe_cli.tui import (
+from lithe_cli.present import (
     COPY_SCOPES,
     TuiState,
     describe_copy,
@@ -50,7 +50,7 @@ def test_feed_text_scopes_pick_the_right_rows():
 def test_feed_text_skips_subagent_position_markers():
     """Markers are mounting instructions for the pane, not transcript text:
     /copy all must lift the conversation without blank marker lines."""
-    from lithe_cli.tui import SUBAGENT_FEED_PREFIX
+    from lithe_cli.present import SUBAGENT_FEED_PREFIX
 
     feed = [
         ("user", "分工"),

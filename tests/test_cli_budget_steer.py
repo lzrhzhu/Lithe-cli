@@ -15,7 +15,7 @@ import pytest
 from lithe_cli.agent import build_host, build_llm, build_registry, execute
 from lithe_cli.config import load_config
 from lithe_cli.ttui import sidebar_markup
-from lithe_cli.tui import TuiState
+from lithe_cli.present import TuiState
 from lithe_cli.workbench import Workbench
 
 from conftest import make_config

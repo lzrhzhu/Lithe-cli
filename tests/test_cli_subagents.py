@@ -271,7 +271,7 @@ def test_footer_shows_delegation_and_context(capsys):
 
 
 def test_tui_folds_subagent_events():
-    from lithe_cli.tui import TuiState
+    from lithe_cli.present import TuiState
 
     state = TuiState("m", "/ws", 5)
     state.on_event({"type": "subagent_start", "agent": "researcher",
@@ -305,14 +305,14 @@ def test_tui_folds_subagent_events():
     assert not any("检索员" in text for _, text in state.feed)
     # the live start dropped one position marker into the feed — the pane
     # mounts the card there, in the conversation's scroll flow
-    from lithe_cli.tui import SUBAGENT_FEED_PREFIX
+    from lithe_cli.present import SUBAGENT_FEED_PREFIX
 
     assert (SUBAGENT_FEED_PREFIX + "researcher:a111", "") in state.feed
     assert block["in_feed"] is True
 
 
 def test_tui_subagent_instances_and_history_restore():
-    from lithe_cli.tui import TuiState, transcript_feed_lines
+    from lithe_cli.present import TuiState, transcript_feed_lines
 
     state = TuiState("m", "/ws", 5)
     rows = [

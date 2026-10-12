@@ -1,6 +1,33 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 (2026-10-12)
+
+- **fix: rendered code stays mouse-selectable** — Textual's selection
+  extracts text only from Text/Content visuals, so fenced code blocks
+  (Rich `Syntax`) and streaming replies with code (`Group`) rendered
+  through RichVisual were silently skipped when dragging: lines vanished
+  from the copied selection. A `SelectableStatic` subclass keeps a
+  plain-text shadow of whatever it renders (line-aligned with the
+  rendering — one shadow line per rendered strip) and serves selection
+  extraction from it.
+- **refactor: the two god-files are packages now** — `ttui.py` (1,390
+  lines) became the `ttui/` package: `app.py` (the `LitheApp` core —
+  composition, render-from-state, event folding, input, keys, one-shot
+  mode), `pickers.py` (every modal: the five pickers, the F7 profile
+  form, their letter actions and callbacks), and `copy.py` (the /copy
+  scopes, right-click menu, file export). `workbench.py` (1,118 lines)
+  became `workbench/`: `core` (construction, events, session lifecycle),
+  `endpoints` (model/profile/reasoning + /models), `turns` (run/cancel/
+  steer/undo), `settings` (the /set knobs), `dispatch` (the slash-command
+  router). Every import path (`lithe_cli.ttui.LitheApp`,
+  `lithe_cli.workbench.Workbench`, the widget forwarders, the
+  test-patched `fetch_models_for` / `selected_text` names) is preserved;
+  252 tests pass unchanged.
+- **refactor: `tui.py` renamed to `present.py`** — the module held shared
+  presentation state (`TuiState`, feed/copy extraction, the
+  interactive-terminal gate) since the legacy prompt_toolkit front-end
+  was removed, but kept the misleading `tui` name; `test_tui_v2.py`
+  follows it as `test_present.py`. No behavior change.
 
 ## 0.3.1 (2026-10-11)
 

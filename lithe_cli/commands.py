@@ -15,7 +15,7 @@ from collections.abc import Callable
 
 # The /copy scope vocabulary lives with the feed it extracts from, so the
 # completion hint, the help line and the parser can never drift apart.
-from .tui import COPY_SCOPE_HELP
+from .present import COPY_SCOPE_HELP
 
 # name → (args hint, one-line description); order is the help order.
 COMMANDS: dict[str, tuple[str, str]] = {

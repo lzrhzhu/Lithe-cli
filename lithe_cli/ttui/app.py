@@ -1,26 +1,7 @@
-"""The full-screen front-end (Textual).
-
-The only interactive UI: `lithe chat` / `lithe run` on an interactive
-terminal always launch it; without a TTY `main` falls back to the plain
-per-line REPL. Layout, modals, scrolling and repaint are Textual's.
-
-What it builds on from :mod:`lithe_cli.tui`: ``TuiState`` (kernel-event
-folding, usage accounting), ``transcript_feed_lines`` (store → feed
-rows). The conversation pane renders *from* the state's feed.
-
-Input niceties: ``/``-commands complete inline (suggestions above the
-prompt, Tab accepts the first), and ↑/↓ recall the persistent chat history
-(shared with the plain REPL through prompt_toolkit's FileHistory store).
-
-Copying: mouse reporting means the terminal's own drag-select and menu
-never reach it, so the app brings its own — right-click opens a copy menu,
-``/copy`` takes the whole conversation (or the last answer, the user's
-lines, the tool output), and ``Ctrl+C`` copies a Textual text selection
-when there is one before it falls back to cancel/exit. Delivery is
-layered (platform tool → OSC 52 → file) in :mod:`lithe_cli.clipboard`;
-Shift+drag still works in terminals that keep native selection.
-"""
-
+"""LitheApp: the full-screen Textual front-end - composition, the
+render-from-state conversation pane, workbench event folding, input
+handling, key bindings and the one-shot run mode. The picker and copy
+layers live on their mixins (ttui.pickers / ttui.copy)."""
 from __future__ import annotations
 
 import asyncio
@@ -33,25 +14,17 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.widgets import Static, TextArea
 
-from .clipboard import deliver_clipboard, write_clipboard_file
-from .config import lithe_home
-from .tui import (
-    COPY_SCOPE_LABELS,
-    COPY_SCOPES,
+from ..present import (
     SUBAGENT_FEED_PREFIX,
     TuiState,
-    describe_copy,
-    feed_text,
     transcript_feed_lines,
 )
-from .ui import fmt_duration as fmt_duration  # noqa: F401 — legacy re-export
-from . import ttui_widgets as _widgets
-from .ttui_widgets import (
-    ConfirmModal, ConversationPane, FoldHead, FoldRow, FormModal,
-    HistoryInput, PickerModal, SectionHeader, SubagentCard, ThinkingRow,
-    HistoryInputSubmitted, WbEvent, completion_suggestions, selected_text,
+from ..ui import fmt_duration
+from ..ttui_widgets import (
+    ConfirmModal, ConversationPane, FoldHead, FoldRow, HistoryInput, SectionHeader, SelectableStatic, SubagentCard,
+    ThinkingRow, HistoryInputSubmitted, WbEvent, completion_suggestions,
 )
-from .ttui_render import (
+from ..ttui_render import (
     SIDEBAR_SECTIONS,
     markdown_text,
     markdown_text_lines,
@@ -60,13 +33,13 @@ from .ttui_render import (
     sidebar_sections,
     welcome_markup,
 )
-from .ttui_render import sidebar_markup as sidebar_markup  # noqa: F401 — legacy re-export
+from .copy import CopyMixin
+from .pickers import PickerMixin
 
 _MAX_FEED = 400  # mounted conversation lines before trimming the oldest
 
-# -- the app ----------------------------------------------------------------------
 
-class LitheApp(App):
+class LitheApp(PickerMixin, CopyMixin, App):
     # Kilo-style chrome: no box borders anywhere — the panes separate by
     # background color alone (the sidebar sits on a darker band, no
     # divider line), information lives in the collapsible sidebar
@@ -184,8 +157,8 @@ class LitheApp(App):
                     # the streaming slot: rows above it are settled output,
                     # the streaming reply below it is the newest text.
                     yield ThinkingRow(id="thinking")
-                    yield Static("", id="streaming", classes="assistant",
-                                 markup=False)
+                    yield SelectableStatic("", id="streaming",
+                                           classes="assistant", markup=False)
             with VerticalScroll(id="side-wrap"):
                 # one heading + one body widget per section, mounted once
                 # and updated in place (click a heading to fold its body)
@@ -203,8 +176,8 @@ class LitheApp(App):
             yield Static("", id="prompt-info", markup=True)
 
     def on_mount(self) -> None:
-        from .prompts import open_history
-        from .workbench import Workbench
+        from ..prompts import open_history
+        from ..workbench import Workbench
 
         self.wb = Workbench(self.cfg)
         # Destructive run_command approval rides a modal; the turn task and
@@ -257,7 +230,7 @@ class LitheApp(App):
     def _base_state(self, cid: int | None) -> TuiState:
         from lithe.bundles import JsonTodoStore
 
-        from .agent import todo_store_path
+        from ..agent import todo_store_path
 
         title = ""
         if cid is not None:
@@ -357,7 +330,7 @@ class LitheApp(App):
     def _activate(self, cid: int) -> None:
         from lithe.bundles import JsonTodoStore
 
-        from .agent import todo_store_path
+        from ..agent import todo_store_path
 
         if cid not in self.states:
             st = self._base_state(cid)
@@ -441,10 +414,11 @@ class LitheApp(App):
                 # block rendered through the span builder (headings,
                 # emphasis, fences, lists). Rich Text carries the styling,
                 # so no markup parsing ever touches model data — brackets
-                # in the answer stay verbatim.
+                # in the answer stay verbatim. SelectableStatic keeps the
+                # fenced-code Syntax blocks mouse-copyable.
                 run = [text]
                 while (self._shown < len(feed)
-                       and feed[self._shown][0] == "assistant"):
+                        and feed[self._shown][0] == "assistant"):
                     run.append(feed[self._shown][1])
                     self._shown += 1
                 classes = "assistant"
@@ -452,7 +426,8 @@ class LitheApp(App):
                     classes += " block-gap"
                 self._last_cls = "assistant"
                 for line in markdown_text_lines("\n".join(run)):
-                    conv.mount(Static(line, classes=classes, markup=False),
+                    conv.mount(SelectableStatic(line, classes=classes,
+                                                markup=False),
                                before=thinking)
                 continue
             # markup=False: model/tool text is data, not Textual markup —
@@ -528,7 +503,7 @@ class LitheApp(App):
     def _welcome_text(self) -> str:
         from lithe import __version__ as kernel_version
 
-        from . import __version__
+        from .. import __version__
 
         return welcome_markup(self.state, __version__, kernel_version)
 
@@ -641,7 +616,7 @@ class LitheApp(App):
         if t == "undo_done":
             from lithe.bundles import JsonTodoStore
 
-            from .agent import todo_store_path
+            from ..agent import todo_store_path
 
             if cid in self.states:
                 self.states[cid].todos = JsonTodoStore(
@@ -666,7 +641,7 @@ class LitheApp(App):
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         if event.text_area.id != "prompt":
             return
-        from .commands import COMMANDS
+        from ..commands import COMMANDS
 
         prompt = self.query_one("#prompt", HistoryInput)
         prompt.completions = completion_suggestions(
@@ -704,7 +679,7 @@ class LitheApp(App):
             # putting the text back in the input box. Slash commands still
             # dispatch below — the workbench supports them mid-turn.
             if self.wb.steer(line, self._current_cid()):
-                from .ui import truncate
+                from ..ui import truncate
                 self.state.say(
                     "dim", f"（已排队，将在当前步骤后注入：{truncate(line, 48)}）")
                 self._sync_feed()
@@ -725,7 +700,7 @@ class LitheApp(App):
         for cls, text in r.messages:
             self.state.say(cls, text)
         if line == "/help":
-            from .tui import _CHAT_KEYS
+            from ..present import _CHAT_KEYS
 
             self.state.say("dim", _CHAT_KEYS)
             self._sync_feed()
@@ -754,538 +729,6 @@ class LitheApp(App):
             self._refresh_chrome()
             asyncio.create_task(self.wb.submit(r.text))
 
-    # -- pickers -------------------------------------------------------------------
-
-    def _open_picker(self, name: str) -> None:
-        if name == "sessions":
-            items = []
-            for row in self.wb.session_list():
-                mark = "●" if row["id"] in self.wb.busy_ids() else (
-                    "✓" if row.get("last_status") == "done" else "·")
-                items.append((
-                    {"conv_id": row["id"]},
-                    f"#{row['id']} {mark} {row.get('n_runs', 0)}轮  "
-                    f"{row.get('title') or '(无标题)'}",
-                ))
-            self.push_screen(PickerModal(
-                "会话", items,
-                "Enter 切换 · n 新建 · d 删除 · r 重命名 · Esc 关闭",
-                letter_actions={"n": "_picker_new", "d": "_picker_delete",
-                                "r": "_picker_rename"},
-            ), self._sessions_picked)
-        elif name == "model":
-            items = []
-            entries = self.wb.model_entries(fav_only=self._model_fav_only)
-            section = group = None
-            current = self.cfg.profile
-            for entry in entries:
-                # fav/recent heads render once per section; profile heads
-                # once per profile group
-                changed = ((entry["section"] != section)
-                           if entry["section"] in ("fav", "recent")
-                           else ((entry["section"], entry["group"])
-                                 != (section, group)))
-                if changed:
-                    section, group = entry["section"], entry["group"]
-                    if section == "fav":
-                        head = "[dim]── ★ 常用 ──[/]"
-                    elif section == "recent":
-                        head = "[dim]── 最近 ──[/]"
-                    else:
-                        try:
-                            ep = self.wb.profiles.endpoint(group)
-                        except SystemExit:
-                            ep = {}
-                        dialect = self.wb._endpoint_dialect(ep)
-                        tag = f"（{dialect}）" if dialect else ""
-                        mark = "▶ " if group == current else ""
-                        head = f"[dim]── {mark}{group}{tag} ──[/]"
-                    items.append(({"kind": "head"}, head))
-                active = (entry["profile"] == current
-                          and entry["model"] == self.cfg.model)
-                star = "★" if entry["favorite"] else " "
-                label = (f"{entry['profile']}:{entry['model']}"
-                         if section in ("fav", "recent") else entry["model"])
-                items.append((
-                    {"model": entry["model"], "profile": entry["profile"]},
-                    f"{'[green]●[/] ' if active else ' '}{star} {label}",
-                ))
-            if not items:
-                items.append(({"kind": "head"},
-                              "[dim]（没有收藏；f 切回全量列表，行内 a 收藏）[/]"))
-            self.push_screen(PickerModal(
-                "模型", items,
-                "Enter 切换 · a 收藏 · f 只看收藏 · s 存为默认 · r 拉取 · Esc 关闭",
-                letter_actions={"s": "_picker_save_model",
-                                "r": "_picker_fetch_models",
-                                "a": "_picker_toggle_fav",
-                                "f": "_picker_fav_filter"},
-            ), self._model_picked)
-        elif name == "set":
-            items = []
-            for row in self.wb.settings_rows():
-                value = row["value"]
-                if row["kind"] == "bool":
-                    shown = "on" if value else "off"
-                    items.append((
-                        {"key": row["key"]},
-                        f"{'[green]●[/] ' if value else '○ '}"
-                        f"{row['key']:<10} {shown:<4}{row['label']}",
-                    ))
-                else:
-                    shown = "off" if value is None else value
-                    items.append((
-                        {"kind": "hint"},
-                        f"  {row['key']:<10} {shown!s:<6}{row['label']}"
-                        f"（/set {row['key']} 值）",
-                    ))
-            self.push_screen(PickerModal(
-                "运行设置", items,
-                "空格 切换（不关闭）· Enter 切换并关闭 · 数值项用 /set 名称 值"
-                " · Esc 关闭",
-                live_toggle=self._toggle_setting_live,
-            ), self._set_picked)
-        elif name == "reasoning":
-            from .workbench import REASONING_LEVELS
-
-            current = self.cfg.reasoning_effort or "off"
-            items = []
-            for level in REASONING_LEVELS:
-                active = level == current
-                label = {"off": "关闭（不发送该字段）"}.get(level, level)
-                items.append((
-                    {"level": level},
-                    f"{'[green]●[/] ' if active else ' '}{label}",
-                ))
-            self.push_screen(PickerModal(
-                "推理强度", items,
-                "Enter 应用 · s 存为档案默认 · Esc 关闭",
-                letter_actions={"s": "_picker_save_reasoning"},
-            ), self._reasoning_picked)
-        elif name == "endpoint":
-            from .profiles import masked_key
-            from .ui import truncate
-
-            items = []
-            current = self.cfg.profile
-            for pname in self.wb.profiles.names():
-                try:
-                    ep = self.wb.profiles.endpoint(pname)
-                except SystemExit:
-                    continue
-                mark = "[green]●[/]" if pname == current else " "
-                dialect = self.wb._endpoint_dialect(ep) or "手写端点"
-                url = truncate(ep.get("base_url") or "（preset 补齐）", 34)
-                key = masked_key(ep.get("api_key") or "")
-                items.append((
-                    {"profile": pname},
-                    f"{mark} {pname} · {ep.get('model') or '—'}\n"
-                    f"    [dim]{dialect} · {url} · key {key}[/]",
-                ))
-            if not items:
-                items.append((
-                    {"kind": "head"},
-                    "[dim]（没有已保存档案；n 新建）[/]",
-                ))
-            self.push_screen(PickerModal(
-                "端点档案", items,
-                "Enter 切换 · n 新建 · e 编辑 · p 改 provider · d 删除 · Esc 关闭",
-                letter_actions={"n": "_picker_new_profile",
-                                "e": "_picker_edit_profile",
-                                "p": "_picker_profile_provider",
-                                "d": "_picker_delete_profile"},
-            ), self._endpoint_picked)
-
-    def action_open_sessions(self) -> None:
-        if self.mode == "chat" and not isinstance(self.screen, PickerModal):
-            self._open_picker("sessions")
-
-    def action_open_model(self) -> None:
-        if not isinstance(self.screen, PickerModal):
-            self._open_picker("model")
-
-    def action_open_set(self) -> None:
-        if not isinstance(self.screen, PickerModal):
-            self._open_picker("set")
-
-    def action_open_reasoning(self) -> None:
-        if not isinstance(self.screen, PickerModal):
-            self._open_picker("reasoning")
-
-    def action_open_endpoint(self) -> None:
-        if not isinstance(self.screen, PickerModal):
-            self._open_picker("endpoint")
-
-    def _endpoint_picked(self, result) -> None:
-        if not result:
-            return
-        kind = result[0]
-        if kind == "letter" and result[1]:
-            getattr(self, result[1])(result[2])
-            return
-        if kind != "select" or not result[1]:
-            return
-        payload = result[1]
-        if payload.get("kind") == "head":
-            return
-        r = self.wb.set_profile(payload["profile"])
-        for cls, text in r.messages:
-            self.state.say(cls, text)
-        self._refresh_meta()
-        self._refresh_chrome()
-        self._sync_feed()
-
-    # F7 表单：新建/编辑档案
-    def _picker_new_profile(self, payload) -> None:
-        self._open_profile_form(None)
-
-    def _picker_edit_profile(self, payload) -> None:
-        name = (payload or {}).get("profile")
-        if not name:
-            return
-        self._open_profile_form(name)
-
-    # F7 › d：删除档案（确认后）
-    def _picker_delete_profile(self, payload) -> None:
-        name = (payload or {}).get("profile")
-        if not name:
-            return
-        self.push_screen(ConfirmModal(
-            f"删除端点档案 {name}？保存的 key、默认模型与收藏一并移除",
-            title="⚠ 删除端点档案",
-        ), lambda ok: self._profile_delete_confirmed(name, ok))
-
-    def _profile_delete_confirmed(self, name: str, ok: bool) -> None:
-        if ok:
-            r = self.wb.delete_profile(name)
-            for cls, text in r.messages:
-                self.state.say(cls, text)
-            self._refresh_meta()
-            self._refresh_chrome()
-            self._sync_feed()
-        self._open_picker("endpoint")  # reopened either way: list refreshes
-
-    def _open_profile_form(self, edit_name: str | None) -> None:
-        try:
-            from lithe.bundles.providers import PRESETS, known_providers
-        except ImportError:
-            PRESETS, known_providers = {}, []
-        provider_choices = ["none", *known_providers()]
-        preset_urls = {n: p.get("base_url") or ""
-                       for n, p in PRESETS.items()}
-        ep: dict = {}
-        if edit_name:
-            try:
-                ep = self.wb.profiles.endpoint(edit_name)
-            except SystemExit:
-                ep = {}
-
-        def _on_change(field: str, value: str) -> None:
-            if field != "provider":
-                return
-            # provider 换档时：base_url 为空或恰好是另一 preset 的官方
-            # URL → 跟着换成新 preset 的；用户手写的路由不动。
-            try:
-                form = self.screen
-                if not isinstance(form, FormModal):
-                    return
-                current = form.values().get("base_url") or ""
-                if current and current not in preset_urls.values():
-                    return
-                form.set_value("base_url", preset_urls.get(value, ""))
-            except Exception:
-                pass
-
-        fields = [
-            {"name": "profile", "label": "档案名",
-             "kind": "text", "default": edit_name or "",
-             "placeholder": "如 zhipu / my-router"},
-            {"name": "provider", "label": "Provider", "kind": "choice",
-             "choices": provider_choices,
-             "default": ep.get("provider") or "none"},
-            {"name": "base_url", "label": "Base URL",
-             "kind": "text", "default": ep.get("base_url") or "",
-             "placeholder": "自建路由填自己的 URL"},
-            {"name": "api_key", "label": "API key",
-             "kind": "password", "default": ep.get("api_key") or ""},
-            {"name": "model", "label": "模型",
-             "kind": "text", "default": ep.get("model") or "",
-             "required": False,
-             "placeholder": "可留空；保存后 F4 或 /models 拉取再选"},
-        ]
-        self.push_screen(FormModal(
-            "新建端点档案" if not edit_name else f"编辑档案 {edit_name}",
-            fields,
-            "Enter 下一项（末项保存）· Provider 行 Enter 换选项 · 模型可留空"
-            "（之后 /models 拉取）· Esc 取消 · provider=none 时 base_url 自填",
-            on_change=_on_change,
-        ), self._profile_form_saved)
-
-    def _profile_form_saved(self, result) -> None:
-        if not result or result[0] != "submit":
-            return
-        v = result[1]
-        r = self.wb.save_profile(
-            v.get("profile", ""), v.get("provider", ""),
-            v.get("base_url", ""), v.get("api_key", ""),
-            v.get("model", ""))
-        for cls, text in r.messages:
-            self.state.say(cls, text)
-        self._refresh_meta()
-        self._refresh_chrome()
-        self._sync_feed()
-
-    # F7 › p：快改 provider 类型
-    def _picker_profile_provider(self, payload) -> None:
-        name = (payload or {}).get("profile")
-        if not name:
-            return
-        try:
-            from lithe.bundles.providers import known_providers
-        except ImportError:
-            known_providers = []
-        items = []
-        for choice in ["none", *known_providers()]:
-            label = "none（手写端点）" if choice == "none" else choice
-            items.append(({"provider": choice}, f" {label}"))
-        self.push_screen(PickerModal(
-            f"{name} 的 provider 类型", items,
-            "Enter 应用 · Esc 取消",
-        ), lambda r: self._provider_choice_picked(name, r))
-
-    def _provider_choice_picked(self, name: str, result) -> None:
-        if not result or result[0] != "select" or not result[1]:
-            return
-        r = self.wb.change_profile_provider(name, result[1]["provider"])
-        for cls, text in r.messages:
-            self.state.say(cls, text)
-        self._refresh_meta()
-        self._refresh_chrome()
-        self._sync_feed()
-
-    def _reasoning_picked(self, result) -> None:
-        if not result or result[0] != "select" or not result[1]:
-            return
-        r = self.wb.set_reasoning(result[1]["level"])
-        for cls, text in r.messages:
-            self.state.say(cls, text)
-        self._refresh_meta()
-        self._refresh_chrome()
-        self._sync_feed()
-
-    def _picker_save_reasoning(self, payload) -> None:
-        if not payload:
-            return
-        r = self.wb.set_reasoning(payload.get("level", ""), save=True)
-        for cls, text in r.messages:
-            self.state.say(cls, text)
-        self._refresh_meta()
-        self._refresh_chrome()
-        self._sync_feed()
-
-    def _toggle_setting_live(self, payload) -> str | None:
-        """F5 picker's in-place toggle (space): flip the knob via the same
-        bare ``set_setting`` call /set makes, refresh the chrome, and hand
-        back the row's rebuilt label; hints are not toggleable."""
-        if not payload or payload.get("kind") == "hint":
-            return None
-        r = self.wb.set_setting(payload["key"])  # bare value toggles booleans
-        for cls, text in r.messages:
-            self.state.say(cls, text)
-        if r.changed:
-            self._refresh_meta()
-            self._refresh_chrome()
-        self._sync_feed()
-        row = next(row for row in self.wb.settings_rows()
-                   if row["key"] == payload["key"])
-        value = row["value"]
-        shown = "on" if value else "off"
-        return (f"{'[green]●[/] ' if value else '○ '}"
-                f"{row['key']:<10} {shown:<4}{row['label']}")
-
-    def _set_picked(self, result) -> None:
-        if not result or result[0] != "select" or not result[1]:
-            return
-        payload = result[1]
-        if payload.get("kind") == "hint":
-            return
-        r = self.wb.set_setting(payload["key"])  # bare value toggles booleans
-        for cls, text in r.messages:
-            self.state.say(cls, text)
-        if r.changed:
-            self._refresh_meta()
-            self._refresh_chrome()
-        self._sync_feed()
-
-    def _sessions_picked(self, result) -> None:
-        if not result:
-            return
-        kind = result[0]
-        if kind == "select" and result[1]:
-            r = self.wb.switch_session(str(result[1]["conv_id"]))
-            for cls, text in r.messages:
-                self.state.say(cls, text)
-            self._activate(self.wb.current["id"])
-        elif kind == "letter" and result[1]:
-            getattr(self, result[1])(result[2])
-
-    def _model_picked(self, result) -> None:
-        if not result:
-            return
-        if result[0] == "letter" and result[1]:
-            getattr(self, result[1])(result[2])
-            return
-        if result[0] != "select" or not result[1]:
-            return
-        payload = result[1]
-        if payload.get("kind") == "head":
-            return
-        if payload.get("profile") and payload["profile"] != self.cfg.profile:
-            r = self.wb.set_profile(payload["profile"])
-            for cls, text in r.messages:
-                self.state.say(cls, text)
-        r = self.wb.set_model(payload["model"])
-        for cls, text in r.messages:
-            self.state.say(cls, text)
-        self._refresh_meta()
-        self._refresh_chrome()
-        self._sync_feed()
-
-    # picker letter actions (called after the modal dismissed itself)
-    def _picker_new(self, payload) -> None:
-        self.wb.new_session()
-        self.state.say("dim", "已开始新会话（/resume 可切回）")
-        self._activate(self.wb.current["id"])
-
-    def _picker_delete(self, payload) -> None:
-        if not payload:
-            return
-        r = self.wb.delete_session(str(payload["conv_id"]))
-        for cls, text in r.messages:
-            self.state.say(cls, text)
-        if self.wb.current is None:
-            self.wb.new_session()
-        self._activate(self.wb.current["id"])
-
-    def _picker_rename(self, payload) -> None:
-        prompt = self.query_one("#prompt", HistoryInput)
-        prompt.value = "/rename "
-        prompt.focus()
-
-    def _picker_save_model(self, payload) -> None:
-        if not payload or payload.get("kind") == "head":
-            return
-        if payload.get("profile") and payload["profile"] != self.cfg.profile:
-            r = self.wb.set_profile(payload["profile"])
-            for cls, text in r.messages:
-                self.state.say(cls, text)
-        r = self.wb.set_model(payload["model"], save=True)
-        for cls, text in r.messages:
-            self.state.say(cls, text)
-        self._refresh_meta()
-        self._refresh_chrome()
-        self._sync_feed()
-
-    def _picker_fetch_models(self, payload) -> None:
-        asyncio.create_task(self.wb._fetch_and_report())
-
-    def _picker_toggle_fav(self, payload) -> None:
-        """Letter a: star/unstar the focused row, then reopen the picker so
-        the ★ marks (and section membership) refresh in place."""
-        if not payload or payload.get("kind") == "head":
-            return
-        ref = f"{payload['profile']}:{payload['model']}"
-        r = self.wb.fav_command(ref)
-        for cls, text in r.messages:
-            self.state.say(cls, text)
-        self._sync_feed()
-        self._open_picker("model")
-
-    def _picker_fav_filter(self, payload) -> None:
-        """Letter f: collapse the (possibly huge) grouped list to the
-        favorites lane and back."""
-        self._model_fav_only = not self._model_fav_only
-        self._open_picker("model")
-
-    # -- copy ----------------------------------------------------------------------
-
-    def _scope_text(self, scope: str) -> str:
-        """The feed slice /copy hands to the clipboard (streaming included)."""
-        return feed_text(self.state.feed, scope, extra=self.state.streaming)
-
-    async def _copy_text(self, text: str, label: str) -> bool:
-        """One copy through the layered channels (see lithe_cli.clipboard)."""
-        ok, channel = await deliver_clipboard(text, app=self, home=lithe_home())
-        if ok:
-            self.state.say("ok", f"已复制{label}"
-                                 f"（{describe_copy(text)} → {channel}）")
-        else:
-            self.state.say("err", f"复制{label}失败：{channel}")
-        self._sync_feed()
-        return ok
-
-    async def _copy_scope(self, scope: str) -> bool:
-        label = COPY_SCOPE_LABELS.get(scope, scope)
-        text = self._scope_text(scope)
-        if not text.strip():
-            self.state.say("warn", f"没有可复制的{label}（对话还是空的）")
-            self._sync_feed()
-            return False
-        return await self._copy_text(text, label)
-
-    async def _copy_file(self) -> bool:
-        """Export the whole conversation under $LITHE_HOME (no clipboard)."""
-        text = self._scope_text("all")
-        path = write_clipboard_file(text, lithe_home())
-        if path is None:
-            self.state.say("err", "导出失败：无法写入 $LITHE_HOME")
-        else:
-            self.state.say("ok", "已导出整段对话"
-                                 f"（{describe_copy(text)}）→ {path}")
-        self._sync_feed()
-        return path is not None
-
-    def open_copy_menu(self) -> None:
-        """The right-click copy menu (also the app-level right-click hook)."""
-        selection = selected_text(self.screen, self)
-        items: list[tuple[dict, str]] = []
-        if selection:
-            items.append(({"selection": True},
-                          f"复制选中文本（{describe_copy(selection)}）"))
-        for scope in COPY_SCOPES:
-            items.append(({"scope": scope}, f"复制{COPY_SCOPE_LABELS[scope]}"))
-        items.append(({"file": True}, "整段对话存为文件（$LITHE_HOME）"))
-        # The modal takes the selection with it, so keep it here for the
-        # callback instead of re-reading it after the dismiss.
-        self._pending_selection = selection
-        self.push_screen(
-            PickerModal("复制", items, "Enter 复制 · Esc 关闭"),
-            self._copy_picked,
-        )
-
-    def _copy_picked(self, result) -> None:
-        if not result or result[0] != "select" or not result[1]:
-            return
-        payload = result[1]
-        if payload.get("selection"):
-            if self._pending_selection:
-                asyncio.create_task(
-                    self._copy_text(self._pending_selection, "选中文本"))
-            return
-        if payload.get("file"):
-            asyncio.create_task(self._copy_file())
-            return
-        asyncio.create_task(self._copy_scope(payload.get("scope") or "last"))
-
-    def on_mouse_down(self, event) -> None:
-        """Right-click outside the conversation pane (header, sidebar,
-        footer) gets the same copy menu — mouse reporting leaves the
-        terminal's own menu unreachable in here."""
-        if getattr(event, "button", 0) != 3:
-            return
-        if isinstance(self.screen, PickerModal):
-            return
-        self.open_copy_menu()
 
     # -- keys -----------------------------------------------------------------------
 
@@ -1294,7 +737,7 @@ class LitheApp(App):
         self._refresh_chrome()
 
     def action_cancel_or_exit(self) -> None:
-        text = selected_text(self.screen, self)
+        text = self._current_selection()
         if text:
             # A native-Ctrl+C reflex over a drag selection: copy it instead
             # of cancelling the turn (press again with nothing selected to
@@ -1343,7 +786,7 @@ class LitheApp(App):
             return False
 
     async def _run_one_shot(self, text: str) -> None:
-        from .agent import execute
+        from ..agent import execute
 
         stop = asyncio.Event()
         self.state.stop = stop
@@ -1366,6 +809,7 @@ class LitheApp(App):
             self.query_one("#prompt", HistoryInput).disabled = False
 
 
+
 async def _driver(app: LitheApp) -> int:
     await app.run_async()
     return 0 if app.mode != "run" else (
@@ -1377,11 +821,3 @@ def run_textual_screen(cfg, task: str | None, mode: str,
     """The full-screen driver for `lithe chat` (mode='chat') and `lithe run`."""
     app = LitheApp(cfg, task, mode, args)
     return asyncio.run(_driver(app))
-
-
-def __getattr__(name: str):
-    """Forward extracted widget names for existing ``lithe_cli.ttui`` users."""
-    try:
-        return getattr(_widgets, name)
-    except AttributeError:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None

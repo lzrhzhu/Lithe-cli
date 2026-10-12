@@ -323,7 +323,7 @@ def test_runs_command_shows_time_column(tmp_path, capsys):
 
 
 def test_tui_feed_shows_todo_contents():
-    from lithe_cli.tui import TuiState
+    from lithe_cli.present import TuiState
 
     state = TuiState("m", "/ws", 5)
     state.on_event({"type": "run_start"})
@@ -338,7 +338,7 @@ def test_tui_feed_shows_todo_contents():
 
 
 def test_tui_done_records_turn_duration():
-    from lithe_cli.tui import TuiState
+    from lithe_cli.present import TuiState
     from lithe_cli.ttui import sidebar_markup
 
     state = TuiState("m", "/ws", 5)
@@ -416,7 +416,7 @@ def test_ui_tool_call_hides_full_file_payload(capsys):
 
 
 def test_run_dashboard_shows_tools_todos_and_usage():
-    from lithe_cli.tui import TuiState
+    from lithe_cli.present import TuiState
 
     state = TuiState("model-x", "/workspace", 12)
     state.on_event({"type": "run_start", "model": "model-x", "max_steps": 12})
@@ -501,7 +501,7 @@ def test_run_dashboard_shows_tools_todos_and_usage():
 
 def test_sidebar_usage_is_one_metric_per_line():
     from lithe_cli.ttui import sidebar_markup
-    from lithe_cli.tui import TuiState
+    from lithe_cli.present import TuiState
 
     state = TuiState("模型", "/ws", 5)
     state.on_event({"type": "run_start"})
@@ -525,7 +525,7 @@ def test_sidebar_usage_is_one_metric_per_line():
 
 
 def test_usage_from_a_round_that_died_without_done_is_kept():
-    from lithe_cli.tui import TuiState
+    from lithe_cli.present import TuiState
 
     state = TuiState("模型", "/ws", 5)
     state.on_event({"type": "run_start"})
@@ -689,7 +689,7 @@ def test_persisted_todos_are_not_injected_into_unrelated_prompts(tmp_path):
 
 
 def test_screen_supported_requires_interactive_input_and_output(monkeypatch):
-    from lithe_cli import tui
+    from lithe_cli import present
 
     class Terminal:
         def __init__(self, interactive):
@@ -698,15 +698,15 @@ def test_screen_supported_requires_interactive_input_and_output(monkeypatch):
         def isatty(self):
             return self.interactive
 
-    monkeypatch.setattr(tui.sys, "stdin", Terminal(False))
-    monkeypatch.setattr(tui.sys, "stdout", Terminal(True))
-    assert tui.screen_supported() is False
-    monkeypatch.setattr(tui.sys, "stdin", Terminal(True))
-    assert tui.screen_supported() is True
+    monkeypatch.setattr(present.sys, "stdin", Terminal(False))
+    monkeypatch.setattr(present.sys, "stdout", Terminal(True))
+    assert present.screen_supported() is False
+    monkeypatch.setattr(present.sys, "stdin", Terminal(True))
+    assert present.screen_supported() is True
 
 
 def test_conversation_retains_more_than_four_hundred_feed_lines():
-    from lithe_cli.tui import TuiState
+    from lithe_cli.present import TuiState
 
     state = TuiState("模型", "/工作区", 5)
     for i in range(450):
@@ -993,8 +993,8 @@ def _pty_drain(fd) -> bytes:
 
 
 def test_prompt_info_stays_config_only():
-    from lithe_cli.ttui import prompt_info_text
-    from lithe_cli.tui import TuiState
+    from lithe_cli.ttui_render import prompt_info_text
+    from lithe_cli.present import TuiState
 
     state = TuiState("m", "/ws", 5)
     state.on_event({"type": "done", "status": "done", "steps": 3,

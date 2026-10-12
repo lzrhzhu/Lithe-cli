@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from rich.console import Group
+from rich.syntax import Syntax
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -12,6 +14,7 @@ from textual.content import Content
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.screen import ModalScreen
+from textual.selection import Selection
 from textual.widgets import Button, Input, Label, ListItem, ListView, Static, TextArea
 
 from .ui import display_width, truncate
@@ -220,6 +223,48 @@ class ConversationPane(VerticalScroll):
         if callable(stop):  # keep the app's own handler from firing twice
             stop()
         self.app.open_copy_menu()
+
+
+def _plain_shadow(content: object) -> str:
+    """Plain-text shadow of a Static's content, line-aligned with its
+    rendering (one shadow line per rendered line: ``Syntax`` with
+    ``word_wrap=False`` renders one strip per source line, ``Text``
+    lines one strip each, so offsets keep pointing at the right text)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, Text):
+        return content.plain
+    if isinstance(content, Syntax):
+        return content.code
+    if isinstance(content, Group):
+        return "\n".join(_plain_shadow(item) for item in content.renderables)
+    return ""
+
+
+class SelectableStatic(Static):
+    """A Static whose content stays mouse-selectable however it renders.
+
+    Textual's selection extracts text only from widgets whose visual is
+    Text/Content: a plain Rich renderable — the ``Syntax`` object fenced
+    code becomes, the ``Group`` a streaming reply with code becomes —
+    renders through RichVisual, and get_selection then returns nothing,
+    so those lines are silently skipped when the selection is copied.
+    This subclass keeps a plain-text shadow of the content and serves
+    selection extraction from it.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._selection_text = _plain_shadow(args[0]) if args else ""
+
+    def update(self, content: object = "", *, layout: bool = True) -> None:
+        self._selection_text = _plain_shadow(content)
+        super().update(content, layout=layout)
+
+    def get_selection(self, selection: Selection) -> tuple[str, str] | None:
+        if not self._selection_text:
+            return None
+        return selection.extract(self._selection_text), "\n"
 
 
 class SubagentCard(Vertical):

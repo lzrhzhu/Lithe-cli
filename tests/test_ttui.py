@@ -23,7 +23,7 @@ from lithe_cli.ttui import (  # noqa: E402
     sidebar_markup,
 )
 from lithe_cli.ttui_render import prompt_info_text  # noqa: E402
-from lithe_cli.tui import TuiState  # noqa: E402
+from lithe_cli.present import TuiState  # noqa: E402
 
 WRITE_THEN_ANSWER = [
     {"tool_calls": [_tc("write_file", {"path": "a.txt", "content": "hi"}, "c1")]},
@@ -161,11 +161,48 @@ def test_assistant_markdown_renders_not_raw_markers(tmp_path):
                      for c in app.query_one("#conv").children]
             blocks = [c for c in codes if isinstance(c, Syntax)]
             assert blocks and blocks[0].code == "x = 1"
+            # 渲染后的行仍可被鼠标选取复制：代码块 Static 能提取出全文
+            from textual.selection import SELECT_ALL
+
+            from lithe_cli.ttui_widgets import SelectableStatic
+
+            holders = [c for c in app.query_one("#conv").children
+                       if isinstance(c, SelectableStatic)]
+            assert any(h.get_selection(SELECT_ALL) == ("x = 1", "\n")
+                       for h in holders)
             # /copy 仍拿到原始 Markdown（渲染只影响显示，不影响数据）
             assert "## 计划" in app._scope_text("last")
             assert "```" in app._scope_text("last")
 
     asyncio.run(scenario())
+
+
+def test_rendered_markdown_selection_extraction():
+    """Rich 渲染对象（Syntax/Group）默认不参与 Textual 的选取提取；
+    SelectableStatic 用纯文本影子补上，逐行对齐，部分选取也对。"""
+    from rich.console import Group
+    from rich.syntax import Syntax
+    from rich.text import Text as RichText
+    from textual.geometry import Offset
+    from textual.selection import SELECT_ALL, Selection
+
+    from lithe_cli.ttui_widgets import SelectableStatic
+
+    code = SelectableStatic(Syntax("x = 1\ny = 2", "python",
+                                   theme="ansi_dark"), markup=False)
+    assert code.get_selection(SELECT_ALL) == ("x = 1\ny = 2", "\n")
+    assert code.get_selection(
+        Selection.from_offsets(Offset(0, 1), Offset(3, 1)))[0] == "y ="
+
+    mixed = SelectableStatic(
+        Group(RichText("说明"), Syntax("a\nb", "text")), markup=False)
+    assert mixed.get_selection(SELECT_ALL) == ("说明\na\nb", "\n")
+    assert mixed.get_selection(
+        Selection.from_offsets(Offset(0, 0), Offset(1, 1)))[0] == "说明\na"
+
+    plain = SelectableStatic("普通一行", markup=False)
+    assert plain.get_selection(SELECT_ALL) == ("普通一行", "\n")
+    assert SelectableStatic("", markup=False).get_selection(SELECT_ALL) is None
 
 
 def test_welcome_screen_shown_until_first_content(tmp_path):
@@ -729,7 +766,7 @@ def test_completed_turn_does_not_duplicate_the_feed(tmp_path):
             mounted = [str(c.content) for c in conv.children
                        if c.id not in ("streaming", "thinking")]
             assert len(mounted) == len(set(mounted)), "rows must not double"
-            from lithe_cli.tui import SUBAGENT_FEED_PREFIX
+            from lithe_cli.present import SUBAGENT_FEED_PREFIX
 
             expected = [text for cls, text in app.state.feed
                         if not cls.startswith(SUBAGENT_FEED_PREFIX)]
@@ -852,7 +889,10 @@ def test_resumed_session_mounts_persisted_subagent_cards(tmp_path):
                      if c.id not in ("streaming", "thinking")]
             pos = order.index("SubagentCard")
             assert 0 < pos < len(order) - 1
-            assert order[pos - 1] == order[pos + 1] == "Static"
+            # plain feed rows around the card (user before, the
+            # markdown-rendered assistant answer after)
+            assert order[pos - 1] == "Static"
+            assert order[pos + 1] == "SelectableStatic"
 
     asyncio.run(scenario())
 

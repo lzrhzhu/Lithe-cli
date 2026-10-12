@@ -38,7 +38,7 @@ from .cli_parser import build_parser
 from .agent import build_registry, execute, render_event, sandbox_backend, undo
 from .config import config_file, load_config, require_endpoint
 from .prompts import open_history
-from .tui import screen_supported
+from .present import screen_supported
 from .ui import BOLD, CYAN, GREEN, RED, YELLOW, configure, truncate, ui
 
 
@@ -122,7 +122,7 @@ def _cmd_sessions(cfg: Any, args: Any) -> int:
     if args.export:
         # Plain text on stdout, so a copy-and-paste workflow works outside
         # the full-screen UI too: `lithe sessions --export 12 | pbcopy`.
-        from .tui import feed_text, transcript_feed_lines
+        from .present import feed_text, transcript_feed_lines
 
         row, err = mgr.resolve_exact(args.export)
         if row is None:
@@ -431,7 +431,7 @@ def _copy_plain(wb: Any, scope: str) -> None:
     text through the same layered :mod:`lithe_cli.clipboard` channels.
     """
     from .clipboard import deliver_clipboard
-    from .tui import COPY_SCOPE_LABELS, describe_copy, feed_text, \
+    from .present import COPY_SCOPE_LABELS, describe_copy, feed_text, \
         transcript_feed_lines
 
     label = COPY_SCOPE_LABELS.get(scope, scope)

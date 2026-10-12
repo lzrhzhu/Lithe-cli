@@ -1,4 +1,4 @@
-﻿"""Pure text builders for the Textual interface.
+"""Pure text builders for the Textual interface.
 
 Keeping display formatting separate from the application/event loop makes
 the sidebar and chrome easy to test without mounting a Textual app.  The
@@ -26,7 +26,7 @@ from rich.markup import escape
 from rich.syntax import Syntax
 from rich.text import Text
 
-from .tui import TuiState
+from .present import TuiState
 from .ui import display_width, truncate, wrap_text
 
 # Stable section ids, in sidebar order. The TUI mounts one heading + one
