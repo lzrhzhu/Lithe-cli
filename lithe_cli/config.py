@@ -268,12 +268,45 @@ def save_endpoint(
     return store.upsert(profile, base_url, api_key, model, provider=provider)
 
 
+def _flag_api_key(args: Any) -> str | None:
+    """The key pinned by flags: ``--api-key`` > ``--api-key-file PATH`` >
+    ``--api-key-env NAME``; None when no flag pins one.
+
+    argv is visible in process listings and shell history; the file and
+    env-name forms keep the secret out of both while still pinning it for
+    this invocation. A file that cannot be read, or a variable that is not
+    set, is a typo — it fails loudly instead of falling back to the saved
+    profile's key.
+    """
+    direct = getattr(args, "api_key", None)
+    if direct:
+        return direct
+    path = getattr(args, "api_key_file", None)
+    if path:
+        try:
+            key = Path(path).expanduser().read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise SystemExit(f"无法读取 --api-key-file {path}：{exc}") from None
+        if not key:
+            raise SystemExit(f"--api-key-file {path} 是空文件。")
+        return key
+    var = getattr(args, "api_key_env", None)
+    if var:
+        key = os.environ.get(var, "").strip()
+        if not key:
+            raise SystemExit(
+                f"--api-key-env 指向的环境变量 {var} 未设置或为空。")
+        return key
+    return None
+
+
 def load_config(args: Any) -> Config:
     """Merge parsed argparse flags over environment defaults."""
 
     def g(name: str, default):
         return getattr(args, name, default)
 
+    flag_key = _flag_api_key(args)
     store_dir = (
         Path(g("store", None)).expanduser() if g("store", None) else default_store_dir()
     )
@@ -301,7 +334,7 @@ def load_config(args: Any) -> Config:
     pinned = frozenset(
         k
         for k, flag, env in (
-            ("api_key", g("api_key", None), ENV_API_KEY),
+            ("api_key", flag_key, ENV_API_KEY),
             ("base_url", g("base_url", None), ENV_BASE_URL),
             ("model", g("model", None), ENV_MODEL),
             # LITHE_PROVIDER / --provider pin the vendor preset for this
@@ -347,9 +380,7 @@ def load_config(args: Any) -> Config:
     # skips the None override), so in-session profile switches re-resolve.
     document_format = g("document_format", None) or saved.get("document_format")
     return Config(
-        api_key=(
-            g("api_key", None) or os.environ.get(ENV_API_KEY) or saved.get("api_key")
-        ),
+        api_key=(flag_key or os.environ.get(ENV_API_KEY) or saved.get("api_key")),
         base_url=base_url,
         model=(g("model", None) or os.environ.get(ENV_MODEL) or saved.get("model")),
         profile=active,

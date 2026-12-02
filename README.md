@@ -74,6 +74,12 @@ lithe run --provider openrouter --base-url https://my-router/api/v1 \
           --api-key sk-... --model vendor/claude-sonnet-4 "task"
 ```
 
+`--api-key` puts the secret in argv (process lists, shell history). The
+same pin without that exposure: `--api-key-file PATH` reads a one-line
+file, `--api-key-env VAR` reads a named environment variable. Order is
+`--api-key` > `--api-key-file` > `--api-key-env` > `LITHE_API_KEY` > the
+profile's saved key.
+
 To configure by hand instead, point the CLI at any OpenAI-compatible
 endpoint:
 

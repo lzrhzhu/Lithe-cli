@@ -21,7 +21,7 @@ from __future__ import annotations
 import os
 import sys
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from . import prompts
 from .config import (
@@ -32,7 +32,16 @@ from .config import (
     config_file,
     save_endpoint,
 )
-from .profiles import DEFAULT_PROFILE, ProfileStore, models_request, valid_name
+# ``urlopen`` is the credential-guarded opener from .profiles: a probe carries
+# the key, so a redirect out of the origin must never be followed.
+from .profiles import (
+    DEFAULT_PROFILE,
+    ProfileStore,
+    models_request,
+    redirect_refused,
+    urlopen,
+    valid_name,
+)
 from .ui import BOLD, CYAN, GREEN, RED, YELLOW, ui
 
 # The wizard's "no preset, hand-written endpoint" sentinel choice.
@@ -94,6 +103,10 @@ def probe_endpoint(base_url: str, api_key: str, provider: str | None = None,
             print(ui.s(f"✓ 端点可达（HTTP {resp.status}）", GREEN))
             return True
     except HTTPError as exc:
+        if redirect_refused(exc):
+            print(ui.s(f"✗ {url} 重定向到其他域名，为保护 API key 已拒绝跟随"
+                       f"（请把最终地址填为 base_url）", RED))
+            return False
         if exc.code in (401, 403):
             print(ui.s(f"~ 端点可达但拒绝了该 key（HTTP {exc.code}）", YELLOW))
         else:

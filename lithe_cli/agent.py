@@ -241,7 +241,10 @@ def build_registry(
         from lithe.bundles.sandbox import CodeRunner, register_code_tools
 
         runner = CodeRunner(sys.executable, backend=sandbox_backend())
-        register_code_tools(reg, lambda ctx: str(cfg.workspace_dir.resolve()), runner)
+        # run_file on a downloaded script asks the same approver as a
+        # destructive shell command (see register_code_tools).
+        register_code_tools(reg, lambda ctx: str(cfg.workspace_dir.resolve()),
+                            runner, approver=approver)
     if cfg.shell:
         from lithe.bundles.command import CommandRunner
 
@@ -638,14 +641,189 @@ async def execute(
     return rid, ev, host
 
 
-async def undo(cfg: Config, run_id: str, quiet: bool = False) -> int:
-    """Revert a run's mutations; returns how many actions were reverted."""
-    run = JsonlRunStore(cfg.store_dir).get_run(run_id, cfg.user_id)
-    conversation_id = run.conversation_id if run is not None else None
-    reg = build_registry(cfg, conversation_id=conversation_id)
-    host = build_host(cfg, reg)
-    report = await undo_run(host, run_id, cfg.user_id)
+class UndoOutcome:
+    """What one undo did, and why — every branch the exit code tells apart.
+
+    ``lithe undo`` used to print 「已撤销 N 个操作」 and exit 0 whatever
+    happened: a mistyped run id, a reverter that failed, a file the user had
+    edited since the run (silently overwritten), a run made in another
+    directory (reverted against this one). Each of those is a field here.
+    """
+
+    EXIT_OK = 0
+    EXIT_ERROR = 1        # reverter failures / unknown run
+    EXIT_WRONG_DIR = 3    # the run belongs to another workspace (no --force)
+    EXIT_NOTHING = 4      # nothing left to undo
+
+    def __init__(self, run_id: str) -> None:
+        self.run_id = run_id
+        self.found = True
+        self.recorded_workspace: str | None = None
+        self.workspace_mismatch = False
+        self.dry_run = False
+        self.planned: list[tuple[str, str]] = []     # (kind, target) to revert
+        self.reverted = 0
+        self.held: list[str] = []                    # guard reasons
+        self.errors: list[str] = []                  # reverter / store failures
+
+    @property
+    def exit_code(self) -> int:
+        if not self.found:
+            return self.EXIT_ERROR
+        if self.workspace_mismatch:
+            return self.EXIT_WRONG_DIR
+        if self.errors:
+            return self.EXIT_ERROR
+        if not self.dry_run and self.reverted == 0 and not self.held:
+            return self.EXIT_NOTHING
+        return self.EXIT_OK
+
+
+def _undo_registry(cfg: Config, conversation_id: int | None = None) -> ToolRegistry:
+    """Only the reverter-carrying tools: undo needs the workspace, patch and
+    todo reverters and nothing else, so a broken endpoint (an unknown
+    provider used to SystemExit out of build_llm) never blocks reverting
+    files."""
+    reg = ToolRegistry()
+
+    def workspace_for(ctx) -> Workspace:
+        return Workspace(cfg.workspace_dir.expanduser().resolve())
+
+    register_file_tools(reg, workspace_for)
+    register_apply_patch_tool(reg, workspace_for)
+    register_todo_tools(
+        reg, lambda ctx: JsonTodoStore(todo_store_path(cfg, conversation_id)))
+    return reg
+
+
+def _undo_host(cfg: Config, reg: ToolRegistry) -> AgentHost:
+    """An AgentHost for undo: no model call is ever made, so the LLM config
+    is a placeholder and the prompt is not built."""
+    return AgentHost(reg, LLMConfig(model="undo", base_url="http://undo.invalid",
+                                    api_key=""),
+                     JsonlRunStore(cfg.store_dir))
+
+
+_FILE_KINDS = ("file_write", "file_edit", "file_delete")
+
+
+def _clobber_guard(ws: Workspace):
+    """Hold back a file action whose target no longer holds what the run
+    left there: reverters restore blindly, so a file the user edited after
+    the run would be overwritten (or, for one the run created, deleted)
+    without a word."""
+
+    def guard(action) -> str | None:
+        if action.kind not in _FILE_KINDS or action.new_value is None:
+            return None
+        try:
+            current = ws.read(action.target)
+        except (FileNotFoundError, PermissionError, UnicodeDecodeError, OSError):
+            return None  # gone or unreadable: the reverter's own handling applies
+        if current != str(action.new_value).replace("\r\n", "\n"):
+            return "文件在 run 之后被改动过，未覆盖（--force 可强制回滚）"
+        return None
+
+    return guard
+
+
+def _same_path(a: str, b: str) -> bool:
+    """Two spellings of one directory? (sync: pathlib stays out of the async
+    bodies, which ASYNC240 polices.)"""
+    return Path(a).expanduser().resolve() == Path(b).expanduser().resolve()
+
+
+def _recorded_workspace(store: JsonlRunStore, run, user_id: str) -> str | None:
+    """The workspace the run's session was opened in, when it recorded one
+    (one-shot ``lithe run`` rows carry no session and so none)."""
+    if run is None or run.conversation_id is None:
+        return None
+    conv = store.get_conversation(run.conversation_id, user_id) or {}
+    meta = conv.get("meta") or {}
+    recorded = meta.get("workspace")
+    return str(recorded) if recorded else None
+
+
+async def undo_safely(cfg: Config, run_id: str, *, quiet: bool = False,
+                      dry_run: bool = False, force: bool = False) -> UndoOutcome:
+    """Revert a run with the checks that make it safe to run blind.
+
+    Order: the run must exist; its recorded workspace must be this one (a
+    session opened elsewhere keeps workspace-relative targets, which here
+    name unrelated files) unless ``force``; with ``dry_run`` nothing is
+    touched and the plan is printed; otherwise every file action whose
+    target changed since the run is held back (``force`` overrides), and
+    every failure is reported instead of counted as success.
+    """
+    out = UndoOutcome(run_id)
+    store = JsonlRunStore(cfg.store_dir)
+    run = store.get_run(run_id, cfg.user_id)
+    if run is None:
+        out.found = False
+        out.errors.append(f"找不到 run {run_id}（lithe runs 查看）")
+        if not quiet:
+            ui.error(out.errors[0])
+        return out
+    here = str(cfg.workspace_dir.expanduser().resolve())
+    recorded = _recorded_workspace(store, run, cfg.user_id)
+    out.recorded_workspace = recorded
+    mismatch = (recorded is not None
+                and await asyncio.to_thread(_same_path, recorded, here) is False)
+    if mismatch:
+        out.workspace_mismatch = True
+        if not quiet:
+            ui.error(f"run {run_id} 是在工作区 {recorded} 里执行的，"
+                     f"而当前工作区是 {here}。它的改动按相对路径记录，"
+                     f"在这里回滚会改到无关的文件。请到原工作区执行，"
+                     f"或加 --force 确认要在这里回滚。")
+        if not force:
+            return out
+        if not quiet:
+            print(ui.s("已加 --force：按当前工作区回滚。", YELLOW))
+
+    ws = Workspace(cfg.workspace_dir.expanduser().resolve())
+    guard = _clobber_guard(ws)
+    rows = store.list_actions(run_id, cfg.user_id, status_in=("applied", "approved"))
+    out.planned = [(a.kind, a.target) for a in rows if guard(a) is None]
+    out.held = [f"{a.kind} {a.target}：{guard(a)}" for a in rows if guard(a) is not None]
+    if dry_run:
+        out.dry_run = True
+        if not quiet:
+            print(ui.s(f"run {run_id} 将回滚 {len(out.planned)} 个操作，"
+                       f"跳过 {len(out.held)} 个（未改动任何文件）：", CYAN))
+            for kind, target in out.planned:
+                print(f"  ✓ {kind} {target}")
+            for reason in out.held:
+                print(f"  · {reason}")
+        return out
+    if not rows:
+        if not quiet:
+            print(ui.s(f"· run {run_id} 没有可撤销的操作（已全部回滚或未改动文件）",
+                       YELLOW))
+        return out
+
+    reg = _undo_registry(cfg, conversation_id=run.conversation_id)
+    host = _undo_host(cfg, reg)
+    report = await undo_run(host, run_id, cfg.user_id,
+                            guard=None if force else guard)
+    out.reverted = report.reverted
+    out.held = list(report.skipped_reasons)
+    out.errors = list(report.errors)
     if not quiet:
-        mark = ui.s("✓", GREEN) if report.reverted else ui.s("·", YELLOW)
-        print(f"{mark} 已撤销 {report.reverted} 个操作（run {run_id}）")
-    return report.reverted
+        if report.reverted:
+            print(ui.s(f"✓ 已撤销 {report.reverted} 个操作（run {run_id}）", GREEN))
+        for reason in out.held:
+            print(ui.s(f"· 跳过 {reason}", YELLOW))
+        for err in out.errors:
+            ui.error(f"✗ {err}")
+        if not report.reverted and not out.held and not out.errors:
+            print(ui.s(f"· run {run_id} 没有可撤销的操作", YELLOW))
+    return out
+
+
+async def undo(cfg: Config, run_id: str, quiet: bool = False,
+               force: bool = False) -> int:
+    """Revert a run's mutations safely (see :func:`undo_safely`); returns how
+    many actions were reverted."""
+    outcome = await undo_safely(cfg, run_id, quiet=quiet, force=force)
+    return outcome.reverted

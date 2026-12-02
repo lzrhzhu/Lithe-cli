@@ -22,7 +22,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command")
 
     def common(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("--api-key", help="endpoint API key (env LITHE_API_KEY)")
+        sp.add_argument("--api-key", help="endpoint API key (env LITHE_API_KEY); "
+                                          "prefer --api-key-file/--api-key-env — "
+                                          "argv shows in process lists and history")
+        sp.add_argument("--api-key-file", metavar="PATH",
+                        help="read the API key from a file (one line); "
+                             "--api-key wins, LITHE_API_KEY loses")
+        sp.add_argument("--api-key-env", metavar="VAR",
+                        help="read the API key from this environment variable "
+                             "(instead of LITHE_API_KEY)")
         sp.add_argument("--base-url", help="endpoint base URL (env LITHE_BASE_URL)")
         sp.add_argument("--model", help="model name (env LITHE_MODEL)")
         sp.add_argument(
@@ -186,6 +194,13 @@ def build_parser() -> argparse.ArgumentParser:
     undo_p = sub.add_parser("undo", help="revert a run's mutations")
     common(undo_p)
     undo_p.add_argument("run_id")
+    undo_p.add_argument("--dry-run", action="store_true",
+                        help="show what would be reverted and what would be "
+                             "held back; touch nothing")
+    undo_p.add_argument("--force", action="store_true",
+                        help="revert even when the run was made in another "
+                             "workspace, or a file changed since the run "
+                             "(those edits are overwritten)")
 
     sub.add_parser("doctor", help="show configuration and capability status")
 

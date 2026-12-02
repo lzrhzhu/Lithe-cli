@@ -46,16 +46,49 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
+import tempfile
 from pathlib import Path
 from typing import Any
-from urllib.error import URLError
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .config import _restrict_to_owner, config_file
 
 PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 ENDPOINT_KEYS = ("api_key", "base_url", "model")
 DEFAULT_PROFILE = "default"
+# ``reason`` of the HTTPError raised when a models/probe request is redirected
+# away from its origin (see _CredentialGuard).
+REDIRECT_REFUSED = "refusing to forward credentials to another origin"
+
+
+class _CredentialGuard(HTTPRedirectHandler):
+    """Never follow a redirect out of the request's own origin.
+
+    urllib rebuilds a redirected request with every original header except
+    ``content-*`` — so a 301/302 from a typo'd ``base_url``, an ``http://``
+    gateway or a redirecting proxy re-sent ``Authorization: Bearer`` /
+    ``x-api-key`` to whatever host answered. The kernel's own downloads
+    re-validate every hop; these listing/probe requests must not do less."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urlsplit(req.full_url), urlsplit(newurl)
+        if (old.scheme, old.netloc) != (new.scheme, new.netloc):
+            raise HTTPError(req.full_url, code,
+                            f"{REDIRECT_REFUSED} ({new.netloc})", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# The only opener this module uses for credential-bearing requests. Tests
+# monkeypatch this name the way they patched urllib.request.urlopen.
+urlopen = build_opener(_CredentialGuard).open
+
+
+def redirect_refused(exc: BaseException) -> bool:
+    """True for the HTTPError ``_CredentialGuard`` raises."""
+    return isinstance(exc, HTTPError) and REDIRECT_REFUSED in str(exc.reason)
 
 
 def valid_name(name: str) -> bool:
@@ -194,18 +227,29 @@ class ProfileStore:
         # Atomic replace: a crash mid-write must never destroy every saved
         # profile (API keys included). The old file survives as .bak for the
         # load-time fallback; a failed rename chain leaves one of the two
-        # intact on disk.
-        tmp = self.path.parent / (self.path.name + ".tmp")
+        # intact on disk. The temp file is created with mkstemp — unique name
+        # (no symlink at a predictable path) and mode 0600 from its first
+        # byte; the previous write_text-then-chmod order left every saved
+        # key world-readable for a moment, and behind it whenever the
+        # permission call failed.
         bak = self.path.parent / (self.path.name + ".bak")
-        tmp.write_text(text, encoding="utf-8")
-        _restrict_to_owner(tmp)
-        if self.path.exists():
-            try:
-                os.replace(self.path, bak)
-                _restrict_to_owner(bak)  # the backup holds keys too
-            except OSError:
-                pass  # best effort; the main replace below is what matters
-        os.replace(tmp, self.path)
+        fd, tmp_name = tempfile.mkstemp(prefix=self.path.name + ".",
+                                        suffix=".tmp", dir=self.path.parent)
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            _restrict_to_owner(tmp)  # Windows: the new file inherited the dir ACL
+            if self.path.exists():
+                try:
+                    os.replace(self.path, bak)
+                    _restrict_to_owner(bak)  # the backup holds keys too
+                except OSError:
+                    pass  # best effort; the main replace below is what matters
+            os.replace(tmp, self.path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)  # never leave a key-bearing temp behind
+            raise
         return self.path
 
     # -- queries --------------------------------------------------------------
@@ -284,7 +328,7 @@ class ProfileStore:
                 and data["profiles"].get(name, {}).get("base_url") \
                 != endpoint["base_url"]:
             endpoint.pop("cached_models", None)
-        data["profiles"][name] = {k: v for k, v in endpoint.items() if v}
+        data["profiles"][name] = {k: v for k, v in endpoint.items() if v is not None}
         if data["active"] is None:
             data["active"] = name
         return self._save(data)
@@ -403,6 +447,12 @@ def _fetch_models_url(url: str, headers: dict, timeout: float) -> list[str] | No
     try:
         with urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
+    except HTTPError as exc:
+        if redirect_refused(exc):
+            # Loud, not silent: the key would have left the origin.
+            print(f"✗ {url} 重定向到其他域名，为保护 API key 已拒绝跟随"
+                  f"（请把最终地址填为 base_url）", file=sys.stderr)
+        return None
     except (URLError, OSError, TimeoutError, ValueError):
         return None
     items = data.get("data") if isinstance(data, dict) else None

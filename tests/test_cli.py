@@ -763,6 +763,80 @@ def test_undo_reverts_write(tmp_path):
     assert not target.exists()  # old=None → reverter deletes
 
 
+def test_undo_holds_back_a_file_edited_after_the_run(tmp_path):
+    """Reverters restore blindly: the user's post-run edit used to be
+    overwritten (or, for a file the run created, deleted) without a word."""
+    from lithe_cli.agent import undo_safely
+
+    cfg = make_config(tmp_path, WRITE_THEN_ANSWER)
+    rid, _, _ = asyncio.run(execute(cfg, "把 a.txt 写为 hi"))
+    target = cfg.workspace_dir / "a.txt"
+    target.write_text("user edits", encoding="utf-8")
+    out = asyncio.run(undo_safely(cfg, rid))
+    assert out.reverted == 0 and len(out.held) == 1 and "被改动过" in out.held[0]
+    assert target.read_text(encoding="utf-8") == "user edits"
+    assert out.exit_code == 0, "held back is not a failure"
+    forced = asyncio.run(undo_safely(cfg, rid, force=True))
+    assert forced.reverted == 1 and not target.exists()
+
+
+def test_undo_cli_exit_codes(tmp_path, capsys):
+    from lithe_cli.main import main
+
+    cfg = make_config(tmp_path, WRITE_THEN_ANSWER)
+    rid, _, _ = asyncio.run(execute(cfg, "把 a.txt 写为 hi"))
+    base = ["--workspace", str(cfg.workspace_dir), "--store", str(cfg.store_dir)]
+    assert main(["undo", "nope", *base]) == 1
+    assert "找不到 run" in capsys.readouterr().out
+    assert main(["undo", rid, "--dry-run", *base]) == 0
+    assert "将回滚 1 个操作" in capsys.readouterr().out
+    assert (cfg.workspace_dir / "a.txt").exists(), "dry run touches nothing"
+    assert main(["undo", rid, *base]) == 0
+    assert main(["undo", rid, *base]) == 4, "nothing left to undo"
+
+
+def test_undo_refuses_another_workspace_unless_forced(tmp_path):
+    """Actions store workspace-relative targets; undoing from another
+    directory used to delete or overwrite whatever sat at those paths."""
+    from lithe.bundles import JsonlRunStore
+
+    from lithe_cli.agent import undo_safely
+
+    cfg = make_config(tmp_path, WRITE_THEN_ANSWER)
+    store = JsonlRunStore(cfg.store_dir)
+    conv = store.create_conversation(
+        cfg.user_id, "t", meta={"workspace": str(tmp_path / "elsewhere")})
+    rid, _, _ = asyncio.run(execute(cfg, "把 a.txt 写为 hi", conversation_id=conv["id"]))
+    out = asyncio.run(undo_safely(cfg, rid))
+    assert out.workspace_mismatch and out.exit_code == 3 and out.reverted == 0
+    assert (cfg.workspace_dir / "a.txt").exists()
+    forced = asyncio.run(undo_safely(cfg, rid, force=True))
+    assert forced.reverted == 1 and not (cfg.workspace_dir / "a.txt").exists()
+
+
+def test_undo_does_not_need_a_working_endpoint(tmp_path):
+    """A bad provider used to SystemExit out of the LLM config builder and
+    block undo, which never calls a model."""
+    from lithe_cli.agent import undo_safely
+
+    cfg = make_config(tmp_path, WRITE_THEN_ANSWER)
+    rid, _, _ = asyncio.run(execute(cfg, "把 a.txt 写为 hi"))
+    cfg.provider = "no-such-preset"      # the profile is edited afterwards
+    assert asyncio.run(undo_safely(cfg, rid)).reverted == 1
+
+
+def test_keyboard_interrupt_outside_the_tui_is_one_line(tmp_path, monkeypatch, capsys):
+    from lithe_cli import main as main_mod
+
+    def boom(args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(main_mod, "load_config", boom)
+    assert main_mod.main(["runs", "--workspace", str(tmp_path), "--store",
+                          str(tmp_path / "s")]) == 130
+    assert "已中断" in capsys.readouterr().err
+
+
 def test_runs_and_log_commands(tmp_path, capsys):
     cfg = make_config(tmp_path, WRITE_THEN_ANSWER)
     rid, done, _ = asyncio.run(execute(cfg, "把 a.txt 写为 hi"))

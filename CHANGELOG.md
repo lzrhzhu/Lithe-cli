@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.3.3 (2026-12-02)
+
+The credential round: every request that carries the API key is redirect-
+guarded, the config temp file is private from its first byte, and the key
+has a flag form that stays out of argv. Paired with lithe 0.2.2.
+
+- **dependency floor `lithe>=0.2.2`** — the CLI's safety copy (every
+  workspace path resolves strictly inside it; catastrophic commands never
+  run) rests on kernel fixes that only exist in 0.2.2: the Windows-junction
+  walk, the `.env` / `.ssh` / `*.pem` deny set, byte-faithful file I/O, and
+  the command-classifier bypasses (`echo hi\nrm -rf /`, `xargs rm -rf /`,
+  `VAR=x rm -rf /`, inline shells and `-EncodedCommand`). A fresh install
+  resolved to 0.1.9, where none of that holds.
+- **security: the key never leaves the origin** (`profiles` / `setup`).
+  `lithe models`, the in-session `/models` fetch and the wizard's probe
+  went through `urllib.request.urlopen`, which re-sends every header except
+  `content-*` on a 301/302 — so a typo'd `base_url`, an `http://` gateway or
+  a redirecting proxy handed `Authorization: Bearer` / `x-api-key` to
+  whatever host answered. Both modules now use one credential-guarded opener
+  (`_CredentialGuard`): a redirect out of the request's own scheme+host is
+  refused with a clear line (「为保护 API key 已拒绝跟随」), same-origin
+  redirects still work. The kernel's own `download_file` re-validated every
+  hop; these requests did less.
+- **security: the config temp file is private from its first byte**
+  (`ProfileStore._save`). The save wrote `config.json.tmp` with
+  `write_text` (created world-readable under the umask, inheriting the
+  directory ACL on Windows) and restricted it *afterwards* — a window in
+  which every saved key was readable by other local users, and a leftover
+  key-bearing temp whenever the permission call failed. The temp now comes
+  from `tempfile.mkstemp` (unique name, mode 0600 before any byte lands)
+  and is removed on any failure.
+- **`--api-key-file PATH` / `--api-key-env VAR`** — pin the key for one
+  invocation without putting it in argv (process lists, shell history).
+  Order: `--api-key` > `--api-key-file` > `--api-key-env` > `LITHE_API_KEY`
+  > the saved profile's key; a file that cannot be read or a variable that
+  is unset fails loudly instead of falling back to the saved key.
+- **fix: `upsert` keeps a `temperature: 0.0`** — the save filtered every
+  falsy field (`if v`), so a deterministic-sampling profile lost its setting
+  on the next wizard / F7 save.
+- **release gate: the wheel must install before it can upload**
+  (`scripts/check_release.py --smoke-install`). The gate checked artifact
+  names, metadata and `twine check`, but never installed the result: a floor
+  naming a kernel version that is not on the index yet (`lithe>=0.2.2`
+  while PyPI still served 0.2.1) passed every check and would have
+  published a package `pip install lithe-cli` cannot resolve. The wheel is
+  now installed into a scratch venv whose dependencies come from the index
+  like any user's, then its entry points (`lithe --version`) and modules
+  (`lithe_cli.ttui`, `lithe_cli.workbench`) are exercised; CI and publish
+  both run it, publish before the upload step. `--expect-tag
+  "$GITHUB_REF_NAME"` additionally refuses a release tag that disagrees
+  with the source `__version__`.
+- **tests always run against the checkout** (`pythonpath = ["."]`).
+  A bare `pytest` — whose entry point does not put the cwd on `sys.path` —
+  imported whichever `lithe_cli` sat in site-packages, so a non-editable
+  install silently tested a stale copy while reporting green.
+
 ## 0.3.2 (2026-10-12)
 
 - **fix: rendered code stays mouse-selectable** — Textual's selection

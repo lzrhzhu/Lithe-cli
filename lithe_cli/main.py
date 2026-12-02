@@ -35,7 +35,7 @@ from lithe.bundles import JsonlRunStore
 from . import __version__
 from . import prompts
 from .cli_parser import build_parser
-from .agent import build_registry, execute, render_event, sandbox_backend, undo
+from .agent import build_registry, execute, render_event, sandbox_backend, undo_safely
 from .config import config_file, load_config, require_endpoint
 from .prompts import open_history
 from .present import screen_supported
@@ -298,6 +298,15 @@ def _cmd_doctor() -> int:
     return 0
 
 
+def _cmd_undo(cfg: Any, args: Any) -> int:
+    """Exit codes: 0 reverted (or dry run), 1 unknown run / reverter
+    failures, 3 the run belongs to another workspace (no --force), 4 nothing
+    to undo."""
+    outcome = asyncio.run(undo_safely(cfg, args.run_id, dry_run=args.dry_run,
+                                      force=args.force))
+    return outcome.exit_code
+
+
 def _cmd_run(cfg: Any, task: str) -> int:
     from .agent import interactive_approver
 
@@ -474,8 +483,18 @@ def _chat_loop(
             _print_result_messages([(ev.get("style") or "", ev.get("text", ""))])
             return
         if t == "undo_done":
+            if ev.get("workspace_mismatch"):
+                print(ui.s(f"· 未撤销 run {ev.get('run_id')}：它是在另一个工作区"
+                           f"（{ev.get('recorded_workspace')}）里执行的；"
+                           f"请到原目录执行，或用 lithe undo {ev.get('run_id')} --force",
+                           YELLOW))
+                return
             print(ui.s(f"✓ 已撤销 {ev.get('reverted', 0)} 个操作"
                        f"（run {ev.get('run_id')}）", GREEN))
+            for reason in ev.get("held") or ():
+                print(ui.s(f"· 跳过 {reason}", YELLOW))
+            for err in ev.get("errors") or ():
+                ui.error(f"✗ 撤销失败 {err}")
             return
         render_event(ev, cfg.verbose, cfg.stream, pending)
         if t == "done":
@@ -555,6 +574,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         build_parser().print_help()
         return 2
+    try:
+        return _dispatch(args)
+    except KeyboardInterrupt:
+        # Ctrl+C in line mode: the kernel already closed the run as
+        # abandoned; the shell convention is one line and status 130, not a
+        # traceback and an exit code indistinguishable from a failed task.
+        print(ui.s("\n已中断。", YELLOW), file=sys.stderr)
+        return 130
+
+
+def _dispatch(args: Any) -> int:
     cfg = load_config(args)
     configure(cfg.color)
     if args.command == "run":
@@ -583,8 +613,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "log":
         return _cmd_log(cfg, args.run_id)
     if args.command == "undo":
-        asyncio.run(undo(cfg, args.run_id))
-        return 0
+        return _cmd_undo(cfg, args)
     if args.command == "doctor":
         return _cmd_doctor()
     if args.command == "config":

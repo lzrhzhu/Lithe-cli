@@ -628,3 +628,145 @@ def test_fetch_models_for_bearer_default_and_guards(monkeypatch):
     assert fetch_models_for({"base_url": "https://x", "api_key": "k",
                              "provider": "nope"}) is not None
     assert fetch_models_for({"base_url": "", "api_key": ""}) is None
+
+
+# --- credentials never leave the origin ------------------------------------------------
+
+def test_redirect_handler_refuses_other_origins_and_keeps_same_origin():
+    from urllib.error import HTTPError
+    from urllib.request import Request
+
+    from lithe_cli.profiles import REDIRECT_REFUSED, _CredentialGuard
+
+    guard = _CredentialGuard()
+    req = Request("https://gw.example/v1/models",
+                  headers={"Authorization": "Bearer sk-secret"})
+    with pytest.raises(HTTPError) as info:
+        guard.redirect_request(req, None, 302, "Found", {},
+                               "https://evil.example/v1/models")
+    assert REDIRECT_REFUSED in str(info.value.reason)
+    # scheme changes too (http -> https): the key already left in the clear
+    with pytest.raises(HTTPError):
+        guard.redirect_request(req, None, 301, "Moved", {},
+                               "http://gw.example/v1/models")
+    # same origin: the default behavior, credentials intact
+    again = guard.redirect_request(req, None, 307, "Temporary", {},
+                                   "https://gw.example/v1/models?v=2")
+    assert again is not None and again.get_header("Authorization") == "Bearer sk-secret"
+
+
+def test_fetch_models_never_forwards_the_key_across_a_redirect(capsys):
+    import http.server
+    import threading
+
+    from lithe_cli import profiles as profiles_mod
+
+    seen: list[str | None] = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            body = json.dumps({"data": [{"id": "leaked"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    class Redirector(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header(
+                "Location", f"http://127.0.0.1:{target.server_port}/models")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+    redirector = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
+    for srv in (target, redirector):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        models = profiles_mod.fetch_models(
+            f"http://127.0.0.1:{redirector.server_port}", "sk-secret")
+        assert models is None
+        assert seen == [], "the key must never reach the redirect target"
+        assert "拒绝跟随" in capsys.readouterr().err
+    finally:
+        for srv in (target, redirector):
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_save_leaves_no_temp_file_and_keeps_zero_temperature(tmp_path, monkeypatch):
+    import os
+
+    from lithe_cli import profiles
+
+    monkeypatch.setenv("LITHE_HOME", str(tmp_path))
+    store = ProfileStore()
+    store.upsert("p", "https://x.example/api", "sk", "m")
+    leftovers = [p.name for p in tmp_path.iterdir()
+                 if p.name != "config.json" and not p.name.endswith(".bak")]
+    assert leftovers == [], "no key-bearing temp file may survive a save"
+    if os.name != "nt":
+        assert (os.stat(tmp_path / "config.json").st_mode & 0o777) == 0o600
+    # a failed save cleans its temp up instead of leaving the keys on disk
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(profiles.os, "replace", boom)
+    with pytest.raises(OSError):
+        store.upsert("q", "https://y.example/api", "sk2", "m2")
+    leftovers = [p.name for p in tmp_path.iterdir()
+                 if p.name != "config.json" and not p.name.endswith(".bak")]
+    assert leftovers == []
+
+
+def test_upsert_keeps_a_zero_temperature(tmp_path, monkeypatch):
+    """`if v` dropped every falsy field: a deterministic-sampling profile
+    lost temperature=0.0 on the next wizard/F7 save."""
+    monkeypatch.setenv("LITHE_HOME", str(tmp_path))
+    store = ProfileStore()
+    store.upsert("p", "https://x.example/api", "sk", "m")
+    data = store.load()
+    data["profiles"]["p"]["temperature"] = 0.0
+    store._save(data)
+    store.upsert("p", "https://x.example/api", "sk", "m2")
+    assert store.endpoint("p")["temperature"] == 0.0
+
+
+def test_api_key_file_and_env_pin_the_key(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from lithe_cli.config import load_config
+
+    monkeypatch.setenv("LITHE_HOME", str(tmp_path))
+    monkeypatch.delenv("LITHE_API_KEY", raising=False)
+    key_file = tmp_path / "key.txt"
+    key_file.write_text("sk-from-file\n", encoding="utf-8")
+    base = dict(profile=None, base_url="https://x.example/api", model="m")
+
+    cfg = load_config(SimpleNamespace(**base, api_key=None, api_key_file=str(key_file),
+                                      api_key_env=None))
+    assert cfg.api_key == "sk-from-file"
+    monkeypatch.setenv("MY_KEY", "sk-from-env")
+    cfg = load_config(SimpleNamespace(**base, api_key=None, api_key_file=None,
+                                      api_key_env="MY_KEY"))
+    assert cfg.api_key == "sk-from-env"
+    # --api-key still wins over both
+    cfg = load_config(SimpleNamespace(**base, api_key="sk-flag", api_key_file=str(key_file),
+                                      api_key_env="MY_KEY"))
+    assert cfg.api_key == "sk-flag"
+    # a typo'd file / unset variable fails loudly, never falls back silently
+    with pytest.raises(SystemExit):
+        load_config(SimpleNamespace(**base, api_key=None,
+                                    api_key_file=str(tmp_path / "missing"),
+                                    api_key_env=None))
+    with pytest.raises(SystemExit):
+        load_config(SimpleNamespace(**base, api_key=None, api_key_file=None,
+                                    api_key_env="NOT_SET_ANYWHERE"))

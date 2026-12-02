@@ -24,6 +24,6 @@ jobs:
           python-version: "3.12"
       - run: python scripts/check_release.py --distribution lithe-cli --package lithe_cli --clean-only
       - run: python -m pip install --upgrade build twine
-      - run: python scripts/check_release.py --distribution lithe-cli --package lithe_cli
+      - run: python scripts/check_release.py --distribution lithe-cli --package lithe_cli --expect-tag "$GITHUB_REF_NAME" --smoke-install --smoke-entrypoint lithe --smoke-import lithe_cli.ttui --smoke-import lithe_cli.workbench
       - run: python -m build
       - uses: pypa/gh-action-pypi-publish@release/v1

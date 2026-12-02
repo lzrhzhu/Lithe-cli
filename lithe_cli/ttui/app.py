@@ -623,8 +623,18 @@ class LitheApp(PickerMixin, CopyMixin, App):
                     todo_store_path(self.cfg, cid)
                 ).list()
             if cid == self._current_cid():
-                self.state.say("ok", f"已撤销 {ev.get('reverted', 0)} 个操作"
-                                     f"（run {ev.get('run_id')}）")
+                if ev.get("workspace_mismatch"):
+                    self.state.say(
+                        "warn", f"未撤销 run {ev.get('run_id')}：它是在另一个工作区"
+                                f"（{ev.get('recorded_workspace')}）里执行的。"
+                                f"请到原目录执行，或用 `lithe undo <run> --force`。")
+                else:
+                    self.state.say("ok", f"已撤销 {ev.get('reverted', 0)} 个操作"
+                                         f"（run {ev.get('run_id')}）")
+                    for reason in ev.get("held") or ():
+                        self.state.say("warn", f"跳过 {reason}")
+                    for err in ev.get("errors") or ():
+                        self.state.say("bad", f"撤销失败 {err}")
                 self._sync_feed()
             return
         if cid in (-1, self._current_cid()):

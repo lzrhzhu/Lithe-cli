@@ -7,7 +7,7 @@ import asyncio
 
 from lithe import replay_messages
 
-from ..agent import execute, undo
+from ..agent import execute, undo_safely
 from ..sessions import auto_title
 
 
@@ -152,17 +152,21 @@ class TurnMixin:
             if self.current is None:
                 self._emit(-1, {"type": "error", "message": "当前没有会话"})
                 return
-            runs = [
-                r for r in self.sessions.runs(self.current["id"])
-                if r.status in ("done", "cancelled", "max_steps")
-            ]
+            # every closed run is undoable: one that failed or ran out of
+            # budget after two writes left real edits behind too
+            runs = [r for r in self.sessions.runs(self.current["id"])
+                    if r.status != "running"]
             if not runs:
                 self._emit(-1, {"type": "error",
                                 "message": "当前会话还没有可撤销的 run"})
                 return
             rid = runs[-1].run_id
-        reverted = await undo(self.cfg, rid, quiet=True)
+        outcome = await undo_safely(self.cfg, rid, quiet=True)
         run = self.store.get_run(rid, self.cfg.user_id)
         cid = (run.conversation_id if run is not None else None) or -1
         self._emit(cid, {"type": "undo_done", "run_id": rid,
-                         "reverted": reverted})
+                         "reverted": outcome.reverted,
+                         "held": list(outcome.held),
+                         "errors": list(outcome.errors),
+                         "workspace_mismatch": outcome.workspace_mismatch,
+                         "recorded_workspace": outcome.recorded_workspace})

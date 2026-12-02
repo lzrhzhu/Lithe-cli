@@ -9,7 +9,7 @@ description = "Command-line interface for the lithe agent kernel: chat, one-shot
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
-dependencies = ["lithe>=0.1.9", "prompt-toolkit>=3.0.38", "textual>=1.0"]
+dependencies = ["lithe>=0.2.2", "prompt-toolkit>=3.0.38", "textual>=1.0"]
 keywords = ["agent", "llm", "react", "cli", "tool-calling"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -50,3 +50,7 @@ select = ["E4", "E7", "E9", "F", "B", "UP", "ASYNC"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The working tree wins over any lithe-cli installed in site-packages, so a
+# bare `pytest` (whose entry point does not add the cwd) can never test a
+# stale copy of the package instead of the checkout.
+pythonpath = ["."]

@@ -1,8 +1,17 @@
-"""Build isolated wheel/sdist artifacts and verify their version metadata."""
+"""Build isolated wheel/sdist artifacts and verify their version metadata.
+
+With ``--smoke-install`` the wheel is then installed into a scratch venv
+whose dependencies resolve from the package index exactly as a user's
+``pip install`` would — a dependency floor that names a version nobody can
+download yet fails here, before the upload, instead of at every install
+afterwards. ``--expect-tag`` refuses a release ref that disagrees with the
+source version.
+"""
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -13,6 +22,28 @@ import zipfile
 from pathlib import Path
 
 
+def smoke_install(wheel: Path, entrypoints: list[str], imports: list[str]) -> None:
+    """Install *wheel* into a scratch venv and exercise it."""
+    with tempfile.TemporaryDirectory(prefix="lithe-release-smoke-") as tmp:
+        venv = Path(tmp) / "venv"
+        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+        ext = ".exe" if os.name == "nt" else ""
+        bin_dir = venv / ("Scripts" if os.name == "nt" else "bin")
+        python = bin_dir / f"python{ext}"
+        subprocess.run(
+            [str(python), "-m", "pip", "install", "--quiet",
+             "--disable-pip-version-check", str(wheel)],
+            check=True,
+        )
+        for module in imports:
+            subprocess.run([str(python), "-c", f"import {module}"], check=True)
+        for name in entrypoints:
+            subprocess.run(
+                [str(bin_dir / f"{name}{ext}"), "--version"], check=True)
+    print(f"Smoke-installed {wheel.name}: {len(imports)} imports, "
+          f"{len(entrypoints)} entry points")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--distribution", required=True)
@@ -21,6 +52,19 @@ def main() -> int:
                         help="remove stale build/dist/egg-info before checking")
     parser.add_argument("--clean-only", action="store_true",
                         help="remove generated build/dist/egg-info and exit")
+    parser.add_argument("--expect-tag", metavar="REF",
+                        help="the ref being released (GITHUB_REF_NAME); it must "
+                             "equal v<version> — a tag that disagrees with the "
+                             "source version must never upload")
+    parser.add_argument("--smoke-install", action="store_true",
+                        help="after validation, install the wheel into a scratch "
+                             "venv (dependencies from the index) and exercise it")
+    parser.add_argument("--smoke-entrypoint", action="append", default=[],
+                        metavar="NAME",
+                        help="console script to run with --version (repeatable)")
+    parser.add_argument("--smoke-import", action="append", default=[],
+                        metavar="MODULE",
+                        help="module to import inside the scratch venv (repeatable)")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
@@ -30,6 +74,9 @@ def main() -> int:
     if not match:
         raise SystemExit(f"Could not find literal __version__ in {version_file}")
     version = match.group(1)
+    if args.expect_tag and args.expect_tag != f"v{version}":
+        raise SystemExit(f"Ref {args.expect_tag!r} does not match the source "
+                         f"version {version} — fix the tag or the version")
 
     def clean_generated() -> None:
         for generated in (root / "build", root / "dist",
@@ -99,6 +146,14 @@ def main() -> int:
 
         subprocess.run([sys.executable, "-m", "twine", "check", "--strict",
                         *(str(p) for p in artifacts)], check=True)
+        if args.smoke_install:
+            try:
+                smoke_install(wheels[0], args.smoke_entrypoint, args.smoke_import)
+            except subprocess.CalledProcessError as exc:
+                raise SystemExit(
+                    f"Smoke install failed (exit {exc.returncode}): the wheel's "
+                    f"dependencies must resolve from the index and its entry "
+                    f"points must import — nothing is uploaded until they do") from exc
         print(f"Validated {args.distribution} {version}: wheel + sdist")
     return 0
 
