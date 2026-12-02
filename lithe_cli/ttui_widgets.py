@@ -450,13 +450,30 @@ class FoldRow(Vertical):
     def on_mount(self) -> None:
         self._sync_view()
 
+    def _parts(self) -> tuple[FoldHead, Static] | None:
+        """This row's heading and body, or ``None`` until its own
+        ``compose()`` children are mounted. A refresh can land inside that
+        window — the heartbeat when a test flips ``running`` right after
+        mount, a one-shot run starting on its task — and ``query_one``
+        (like ``DOMQuery.first()``) would raise ``NoMatches`` out of a
+        timer callback; ``on_mount`` syncs again once they exist."""
+        heads, bodies = self.query(".fold-head"), self.query(".fold-body")
+        if not heads or not bodies:
+            return None
+        head, body = heads.first(), bodies.first()
+        if isinstance(head, FoldHead) and isinstance(body, Static):
+            return head, body
+        return None
+
     def _sync_view(self) -> None:
         # NOT named _render: that's Widget's internal Visual producer in
         # Textual — overriding it hands the renderer a None visual.
+        parts = self._parts()
+        if parts is None:
+            return
+        head, body = parts
         arrow = "▾" if self.expanded else "▸"
-        self.query_one(".fold-head", FoldHead).update(
-            f"[dim]{arrow}[/] [i]{self.label}[/]")
-        body = self.query_one(".fold-body", Static)
+        head.update(f"[dim]{arrow}[/] [i]{self.label}[/]")
         body.update(self.body_text if self.expanded else "")
         body.display = self.expanded
 
@@ -490,8 +507,10 @@ class ThinkingRow(FoldRow):
         self.display = False  # nothing to show until a turn starts
 
     def _sync_view(self) -> None:
-        body = self.query_one(".fold-body", Static)
-        head = self.query_one(".fold-head", FoldHead)
+        parts = self._parts()
+        if parts is None:
+            return
+        head, body = parts
         if self.active:
             glyph = self.FRAMES[self.frame % len(self.FRAMES)]
             head.update(f"{glyph} [i]{self.label}[/i][dim]{self.tail}[/]")

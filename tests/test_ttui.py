@@ -1641,3 +1641,21 @@ def test_pending_stream_render_flushes_after_the_turn_stops(tmp_path):
             assert app._stream_pending is False
 
     asyncio.run(scenario())
+
+
+# -- thinking lane: a refresh before the row's children compose -----------------
+
+
+def test_thinking_lane_refresh_before_its_children_compose_is_a_noop():
+    """回归：心跳（或一次性 run 的首次刷新）可能落在这行自己的 compose()
+    子节点挂载之前——query_one 会从定时器回调里抛 NoMatches（CI 上
+    test_streaming_renders_are_throttled_but_converge 撞到过）。未挂载的
+    行没有子节点，正是那个窗口的确定性复现：刷新必须是空操作。"""
+    from lithe_cli.ttui_widgets import ThinkingRow
+
+    row = ThinkingRow(id="thinking")
+    row.set_live("1.0s")
+    row.body_text = "digest"
+    row.toggle()
+    row.settle("thought", " · 2.0s")
+    row.settle("model", " · 2.0s", meta=True)

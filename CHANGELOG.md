@@ -12,7 +12,7 @@ review of the CLI against its own README promises
 found a `lithe models` that spoke one protocol, a streaming render
 quadratic in the answer's length, a prompt locked to one language, no way
 to script a session turn, and a package that advertised `py.typed` without
-ever running a type checker. All offline-tested; the suite goes 263 → 345
+ever running a type checker. All offline-tested; the suite goes 263 → 346
 tests, line coverage sits at 86 % behind a gate at 83.
 
 - **fix: `lithe models` speaks the profile's protocol** (`main` /
@@ -65,6 +65,13 @@ tests, line coverage sits at 86 % behind a gate at 83.
   re-opens the window, so that holds for every turn), then at most one
   full pass per 100 ms, with the heartbeat flushing what waited; the
   final text is unchanged.
+- **fix: a thinking-lane refresh before its children compose is a no-op**
+  (`ttui_widgets`). `ThinkingRow._sync_view` reached for `.fold-body`
+  through `query_one`; a heartbeat landing between the app's mount and
+  the row's own `compose()` — a test flips `running` right after mount, a
+  one-shot run starts on a task — raised `NoMatches` out of the timer
+  callback (CI caught it once on ubuntu/3.11). The row now syncs only
+  when its parts exist; `on_mount` syncs again once they do.
 - **a diagnostics log** (`lithe.diag`, `LITHE_LOG=debug|info|warning|error`).
   The CLI had no logging at all and `WorkbenchCore._emit` swallowed every
   subscriber exception. `LITHE_LOG` turns on a rotating
