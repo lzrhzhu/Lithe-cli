@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.4.0 (2026-12-02)
+## 0.4.2 (2026-12-02)
+
+(Renumbered from the retired 0.4.0 — its filename had previously been
+used by a deleted upload of the pre-renumber line, as had 0.4.1's, and
+PyPI never reuses them.)
 
 The review round, carrying the credential round prepared as 0.3.3 (never
 tagged or uploaded — its notes stay below under their own heading). A code
@@ -103,7 +107,7 @@ tests, line coverage sits at 86 % behind a gate at 83.
 ## 0.3.3 (2026-12-02)
 
 (never published — prepared and committed as 0.3.3, then released as part
-of 0.4.0; the notes stay here because they describe their own round.)
+of 0.4.2; the notes stay here because they describe their own round.)
 
 The credential round: every request that carries the API key is redirect-
 guarded, the config temp file is private from its first byte, and the key
