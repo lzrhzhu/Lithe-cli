@@ -5,7 +5,7 @@ example: ``LITHE_API_KEY`` / ``LITHE_BASE_URL`` / ``LITHE_MODEL``. There
 is no default endpoint on purpose: the CLI refuses to run rather than
 silently hitting some third-party URL. Resolution order is flag > env >
 ``$LITHE_HOME/config.json`` (written by the first-run wizard or
-``lithe-cli config``; mode 0600 since it holds the key). On an
+``lithe config``; mode 0600 since it holds the key). On an
 interactive terminal a missing endpoint triggers the wizard instead of
 the refusal — see :mod:`lithe_cli.setup`.
 
@@ -55,6 +55,10 @@ ENV_HOME = "LITHE_HOME"
 ENV_MCP = "LITHE_MCP"
 ENV_PROFILE = "LITHE_PROFILE"
 ENV_PROVIDER = "LITHE_PROVIDER"
+# Not endpoint config, but read next to it because both decide how a run
+# starts: `1` forces the line-mode front-end on a TTY too (the `--plain`
+# flag's env form), for launchers that cannot add flags.
+ENV_PLAIN = "LITHE_PLAIN"
 
 DEFAULT_USER = "cli"
 
@@ -132,6 +136,12 @@ class Config:
     skills_dir: Path | None = None
     mcp_spec: str | None = None
     mcp_servers: list = field(default_factory=list)
+    # Workspace instruction file, injected into the system prompt: the
+    # first of LITHE.md / AGENTS.md / CLAUDE.md at the workspace root unless
+    # ``instructions_path`` names one; ``instructions`` False disables the
+    # whole thing (``--no-instructions``). See agent.load_instructions.
+    instructions: bool = True
+    instructions_path: Path | None = None
     vision: bool = True
     color: bool | None = None
     # Keys fixed by flag/env this invocation: in-session profile switching
@@ -278,7 +288,7 @@ def _flag_api_key(args: Any) -> str | None:
     set, is a typo — it fails loudly instead of falling back to the saved
     profile's key.
     """
-    direct = getattr(args, "api_key", None)
+    direct: str | None = getattr(args, "api_key", None)
     if direct:
         return direct
     path = getattr(args, "api_key_file", None)
@@ -420,6 +430,9 @@ def load_config(args: Any) -> Config:
         skills_dir=skills_dir,
         mcp_spec=mcp_raw,
         mcp_servers=load_mcp_spec(mcp_raw) if mcp_raw else [],
+        instructions=g("instructions", True),
+        instructions_path=(Path(g("instructions_path", None)).expanduser()
+                           if g("instructions_path", None) else None),
         vision=g("vision", True),
         color=(True if g("color", False) else False if g("no_color", False) else None),
         pinned_keys=pinned,
@@ -450,9 +463,9 @@ def require_endpoint(cfg: Config, interactive: bool = False) -> None:
                 return
     raise SystemExit(
         "缺少模型端点配置。两种方式任选：\n"
-        "  1) 交互式（推荐）：运行 lithe-cli config，按提示输入后保存到\n"
+        "  1) 交互式（推荐）：运行 lithe config，按提示输入后保存到\n"
         f"     {config_file()}\n"
-        "     可保存多个档案（provider），用 lithe-cli config --use 切换。\n"
+        "     可保存多个档案（provider），用 lithe config --use 切换。\n"
         "  2) 环境变量（或对应flag）：\n"
         f"     export {ENV_API_KEY}=sk-...\n"
         f"     export {ENV_BASE_URL}=https://your-endpoint/api/v1\n"

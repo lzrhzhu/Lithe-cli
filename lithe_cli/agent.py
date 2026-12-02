@@ -18,6 +18,10 @@ Everything here maps lithe's host contract onto CLI defaults:
   ``--mcp`` (external MCP servers) and ``--subagents`` (kernel
   delegation on the CLI's default roster, on by default) complete the
   roster;
+- instructions — the workspace's own conventions file (LITHE.md /
+  AGENTS.md / CLAUDE.md, or ``--instructions PATH``) injected into every
+  prompt, the orchestrator's and the subagents' alike
+  (``--no-instructions`` disables);
 - undo — the bundled tools register reverters, so ``lithe undo`` works with
   zero configuration.
 """
@@ -33,7 +37,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lithe import AgentContext, LLMConfig, ToolRegistry
 from lithe.bundles import (
@@ -65,6 +69,11 @@ from .ui import (
     ui,
 )
 
+if TYPE_CHECKING:
+    # annotation-only: the delegation bundle stays a lazy import like the
+    # other capability bundles (it may never be needed in a session)
+    from lithe.bundles.subagents import SubagentSpec
+
 SYSTEM_PROMPT_BASE = (
     "你是运行在命令行里的助理，工作区是用户的当前目录。"
     "文件路径一律用工作区内的相对路径，不要用绝对路径或 ../ 指向工作区之外。\n"
@@ -75,14 +84,118 @@ SYSTEM_PROMPT_BASE = (
     "只有用户明确要求计划/跟踪，或任务确有多个需要追踪的独立阶段时才调用 update_todos；"
     "普通问答、解释、单步操作和小改动不创建待办。已有清单仅在用户继续相关工作时更新，无关请求保持不变；"
     "更新前读取并保留相关的现有任务，条数按实际步骤确定，不使用固定数量。\n"
-    "最后用简洁中文汇报结果。"
+    "汇报结果时保持简洁，使用与用户相同的语言（用户用中文就用中文，用英文就用英文）。"
 )
+
+# Workspace instruction files, in priority order. Peer coding agents inject
+# a project's own conventions file (AGENTS.md and friends) into the system
+# prompt; this CLI reads the same de-facto standards so a repo written for
+# them works unchanged, with LITHE.md first as the tool's own override.
+# The first EXISTING name wins: a repo carrying several keeps one source of
+# truth instead of a merged, possibly contradictory pile.
+INSTRUCTION_FILES = ("LITHE.md", "AGENTS.md", "CLAUDE.md")
+
+# Cap on the injected text. A conventions file that goes on for megabytes
+# is a dump, not guidance, and it would crowd the context window on every
+# call of every turn — the tail is cut and the prompt says so.
+INSTRUCTION_MAX_BYTES = 64 * 1024
+_TRUNCATED_NOTE = "\n（文件较长，已截断）"
+
+
+def instructions_source(cfg: Config) -> Path | None:
+    """Which file the workspace instructions would be loaded from.
+
+    None when ``--no-instructions`` is in effect or nothing qualifies. An
+    explicit ``--instructions PATH`` wins even if it does not exist — the
+    missing file is the loader's error to raise, not a reason to fall back
+    on another file the user never named. A relative path resolves against
+    the resolved workspace root (the one directory the CLI treats as
+    "here"), not the process cwd, which may be anywhere.
+    """
+    if not cfg.instructions:
+        return None
+    root = cfg.workspace_dir.expanduser().resolve()
+    if cfg.instructions_path is not None:
+        path = cfg.instructions_path.expanduser()
+        return path if path.is_absolute() else root / path
+    for name in INSTRUCTION_FILES:
+        candidate = root / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def load_instructions(cfg: Config) -> tuple[str | None, str | None]:
+    """``(text, source_name)`` of the workspace instructions; ``(None,
+    None)`` when there is nothing to inject.
+
+    The two sources fail differently on purpose. An auto-discovered file
+    that cannot be read or decoded is skipped: nobody asked for it, and a
+    stray binary named AGENTS.md must not take the CLI down. An explicitly
+    named file is config, and config errors fail loudly like the rest of
+    this CLI — a typo'd ``--instructions`` path would otherwise run the
+    whole session without the conventions the user believes are active.
+    """
+    source = instructions_source(cfg)
+    if source is None:
+        return None, None
+    explicit = cfg.instructions_path is not None
+    try:
+        with source.open("rb") as fh:
+            # one byte past the cap tells truncation apart from a file
+            # that is exactly INSTRUCTION_MAX_BYTES long
+            raw = fh.read(INSTRUCTION_MAX_BYTES + 1)
+    except OSError as exc:
+        if explicit:
+            raise SystemExit(
+                f"无法读取 --instructions 指定的文件 {source}：{exc}") from exc
+        return None, None
+    truncated = len(raw) > INSTRUCTION_MAX_BYTES
+    body = raw[:INSTRUCTION_MAX_BYTES]
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        if truncated and exc.start >= INSTRUCTION_MAX_BYTES - 3:
+            # the byte cap split a multi-byte character at the cut: drop
+            # the partial tail, the rest decoded cleanly up to there
+            text = body[:exc.start].decode("utf-8")
+        elif explicit:
+            raise SystemExit(
+                f"--instructions 指定的文件 {source} 不是 UTF-8 编码"
+                f"（第 {exc.start + 1} 字节起无法解码）。") from exc
+        else:
+            return None, None
+    # Windows editors (Notepad) write a UTF-8 BOM; left in, it would open
+    # the injected block with an invisible character. They also write
+    # CRLF line endings — normalized so the prompt is all LF like the
+    # rest of it.
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
+    if not text.strip():
+        return None, None  # an empty file carries no conventions
+    if truncated:
+        text += _TRUNCATED_NOTE
+    return text, source.name
+
+
+def instructions_block(cfg: Config) -> str | None:
+    """The system-prompt block carrying the workspace instructions, or
+    None when there is nothing to load.
+
+    The header states where the rules come from and that the user's
+    current request outranks them: a conventions file describes the
+    project, it does not get to veto what the user asks for here and now.
+    """
+    text, name = load_instructions(cfg)
+    if text is None:
+        return None
+    return (f"项目约定（来自工作区根目录的 {name}；"
+            f"与用户本轮要求冲突时以用户为准）：\n{text.rstrip()}")
 
 
 def todo_store_path(cfg: Config, conversation_id: int | None = None) -> Path:
     """Path for one conversation's task list (None is the non-session scope)."""
     workspace = str(cfg.workspace_dir.expanduser().resolve())
-    scope_data = {"user_id": str(cfg.user_id), "workspace": workspace}
+    scope_data: dict[str, Any] = {"user_id": str(cfg.user_id), "workspace": workspace}
     if conversation_id is not None:
         scope_data["conversation_id"] = conversation_id
     scope = json.dumps(
@@ -148,7 +261,14 @@ def environment_facts(cfg: Config) -> str:
 
 
 def build_system_prompt(cfg: Config) -> str:
-    """Base prompt plus one line per enabled capability, then env facts."""
+    """Base prompt plus one line per enabled capability, then the
+    workspace instructions, then env facts.
+
+    The instructions sit between the two because that is the reading
+    order of decreasing authority: what the tool can do (fixed by the
+    flags), how this project wants it done (the workspace's own rules),
+    and the raw facts about the host the model reasons over last.
+    """
     extras = []
     if cfg.code:
         extras.append("可以用 run_code 执行 Python 来验证想法、计算或测试。")
@@ -165,8 +285,12 @@ def build_system_prompt(cfg: Config) -> str:
         extras.append("可以用 delegate 把独立子任务委派给子代理（可用名单见工具说明：检索/编码/操作），"
                       "互不依赖的子任务用 delegate_parallel 并行委派；"
                       "子代理与本对话共享预算，汇报时合并它们的结果。")
-    extras.append(environment_facts(cfg))
-    return SYSTEM_PROMPT_BASE + "\n" + "\n".join(extras)
+    parts = [SYSTEM_PROMPT_BASE + "\n" + "\n".join(extras)]
+    block = instructions_block(cfg)
+    if block is not None:
+        parts.append(block)
+    parts.append(environment_facts(cfg))
+    return "\n".join(parts)
 
 
 def build_llm(cfg: Config) -> LLMConfig:
@@ -174,7 +298,8 @@ def build_llm(cfg: Config) -> LLMConfig:
     defaults under the user's explicit values: transport / extra_body /
     default_headers come from the preset unless the config says otherwise,
     and dict fields merge per key."""
-    overrides = {
+    # LLMConfig kwargs; values come from Config fields of several types
+    overrides: dict[str, Any] = {
         "model": cfg.model or "unused",
         "base_url": cfg.base_url or "unused",
         "api_key": cfg.api_key or "unused",
@@ -315,8 +440,38 @@ _OPERATOR_PROMPT = (
 )
 
 
+def subagent_prompt_builder(
+    cfg: Config,
+) -> Callable[[SubagentSpec, AgentContext], str]:
+    """The engine's ``prompt_builder``: env facts, the workspace
+    instructions, then the spec's own persona — the same for every worker.
+
+    Subagents do not inherit the orchestrator's system prompt: the
+    roster's spec prompts are all they see. Prepending the same env facts
+    (platform, shell, nested-repo layout) keeps the operator from
+    re-learning the workspace layout by failed guesses; prepending the
+    project's conventions keeps the coder from writing code that obeys its
+    persona and nothing else — a project whose AGENTS.md says "no
+    comments, 4-space indent" must get that from its delegate too, or the
+    orchestrator would have to redo the work. Both are read once here, at
+    registration time (one file read per host build, not one per
+    delegation).
+    """
+    facts = environment_facts(cfg)
+    block = instructions_block(cfg)
+
+    def build(spec: SubagentSpec, _ctx: AgentContext) -> str:
+        parts = [facts]
+        if block is not None:
+            parts.append(block)
+        parts.append(spec.prompt)
+        return "\n\n".join(parts)
+
+    return build
+
+
 def register_subagents(cfg: Config, host: AgentHost, reg: ToolRegistry,
-                       on_event=None):
+                        on_event=None):
     """Register delegate/delegate_parallel over the CLI's default roster.
 
     Must run after ``build_host`` (the engine shares the host's registry,
@@ -385,10 +540,8 @@ def register_subagents(cfg: Config, host: AgentHost, reg: ToolRegistry,
     engine = SubagentEngine(
         host, roster, on_subagent_event=forward_progress,
         # Subagents do not inherit the orchestrator's system prompt — the
-        # roster's spec prompts are all they see. Prepending the same env
-        # facts (platform, shell, nested-repo layout) keeps the operator
-        # from re-learning the workspace layout by failed guesses.
-        prompt_builder=lambda spec, ctx: f"{environment_facts(cfg)}\n\n{spec.prompt}",
+        # roster's spec prompts are all they see; see subagent_prompt_builder.
+        prompt_builder=subagent_prompt_builder(cfg),
     )
     register_delegate_tools(reg, engine, parallel=True)
     return engine
@@ -784,8 +937,14 @@ async def undo_safely(cfg: Config, run_id: str, *, quiet: bool = False,
     ws = Workspace(cfg.workspace_dir.expanduser().resolve())
     guard = _clobber_guard(ws)
     rows = store.list_actions(run_id, cfg.user_id, status_in=("applied", "approved"))
-    out.planned = [(a.kind, a.target) for a in rows if guard(a) is None]
-    out.held = [f"{a.kind} {a.target}：{guard(a)}" for a in rows if guard(a) is not None]
+    # One verdict per action: the guard reads every target from disk, so
+    # re-asking it for the held list (twice for a planned row, three times
+    # for a held one) multiplied the I/O of a dry run over a long run —
+    # and a file touched between two asks could land in both lists.
+    verdicts = [(a, guard(a)) for a in rows]
+    out.planned = [(a.kind, a.target) for a, reason in verdicts if reason is None]
+    out.held = [f"{a.kind} {a.target}：{reason}"
+                for a, reason in verdicts if reason is not None]
     if dry_run:
         out.dry_run = True
         if not quiet:

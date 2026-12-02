@@ -3,6 +3,8 @@ menu, file export, and the layered clipboard delivery."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from ..clipboard import deliver_clipboard, write_clipboard_file
 from ..config import lithe_home
@@ -11,8 +13,25 @@ from ..present import (
 )
 from ..ttui_widgets import PickerModal
 
+if TYPE_CHECKING:
+    from textual.app import App
 
-class CopyMixin:
+    from ..present import TuiState
+
+    # Same TYPE_CHECKING-only App base as ttui/pickers.py (see the note
+    # there): the runtime base stays `object`, so LitheApp's MRO
+    # (LitheApp -> PickerMixin -> CopyMixin -> App) is untouched.
+    _Base = App
+else:
+    _Base = object
+
+
+class CopyMixin(_Base):
+    # Provided by LitheApp (app.py). Annotations only: no value, so
+    # nothing is added at runtime.
+    state: TuiState
+    _pending_selection: str
+    _sync_feed: Callable[[], None]
 
     def _current_selection(self) -> str:
         """The terminal selection under the app - resolved through the

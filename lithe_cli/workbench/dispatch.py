@@ -2,13 +2,45 @@
 accept resolves here to ActionResult values or awaitables."""
 from __future__ import annotations
 
+from collections.abc import Callable, Coroutine
+from typing import TYPE_CHECKING, Any
+
 from ..agent import tool_names
 from ..commands import ActionResult, help_text
 from ..present import COPY_SCOPE_HELP, parse_copy_scope
 from ..sessions import format_session_rows
 
+if TYPE_CHECKING:
+    from ..config import Config
+    from ..profiles import ProfileStore
+
 
 class DispatchMixin:
+    # Provided by the classes the Workbench combines this mixin with
+    # (WorkbenchCore / EndpointMixin / SettingMixin / TurnMixin). Annotations
+    # only: no value, so nothing is added at runtime and the MRO keeps
+    # resolving to the real members.
+    cfg: Config
+    profiles: ProfileStore
+    _tool_names: list[str] | None
+    _emit: Callable[[int | None, dict], None]
+    _cid: Callable[..., int | None]
+    _endpoint_dialect: Callable[[dict], str]
+    busy: Callable[..., bool]
+    busy_ids: Callable[[], set[int]]
+    new_session: Callable[..., dict]
+    rename_session: Callable[[str], ActionResult]
+    session_list: Callable[[], list[dict]]
+    switch_session: Callable[[str], ActionResult]
+    set_profile: Callable[[str], ActionResult]
+    set_model: Callable[..., ActionResult]
+    set_reasoning: Callable[..., ActionResult]
+    set_setting: Callable[..., ActionResult]
+    settings_rows: Callable[[], list[dict]]
+    model_entries: Callable[..., list[dict]]
+    fetch_model_list: Callable[..., Coroutine[Any, Any, ActionResult]]
+    _undo: Callable[[str | None], Coroutine[Any, Any, None]]
+
     # -- dispatch -----------------------------------------------------------------
 
     def dispatch(self, line: str) -> ActionResult:
@@ -116,7 +148,7 @@ class DispatchMixin:
             if not arg:
                 names = self.profiles.names()
                 if not names:
-                    result.say("dim", "没有已保存档案（lithe-cli config 配置）")
+                    result.say("dim", "没有已保存档案（lithe config 配置）")
                     return result
                 for name in names:
                     mark = "*" if name == self.cfg.profile else " "
@@ -156,12 +188,12 @@ class DispatchMixin:
             level = arg.replace("--save", "").strip()
             return self.set_reasoning(level, save=save)
         if cmd == "copy":
-            scope = parse_copy_scope(arg)
-            if scope is None:
+            copy_scope = parse_copy_scope(arg)
+            if copy_scope is None:
                 result.say("err", f"用法：/copy [{COPY_SCOPE_HELP}]"
                                   "（不写参数即最后一条回答）")
                 return result
-            result.copy_scope = scope
+            result.copy_scope = copy_scope
             return result
         if cmd == "sidebar":
             result.toggle_sidebar = True

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from lithe.bundles import JsonlRunStore
+from lithe.bundles import JsonlRunStore, StoredRun
 
 TITLE_LIMIT = 30
 
@@ -54,7 +54,7 @@ class SessionManager:
         if text.isdigit():
             return self.get(int(text))
         matches = [
-            c for c in self.list(limit=1000)
+            c for c in self.list_sessions(limit=1000)
             if (c["title"] or "").startswith(text)
         ]
         if len(matches) == 1:
@@ -69,30 +69,30 @@ class SessionManager:
         text = str(ident).strip()
         if not text.isdigit():
             hits = [
-                c["title"] for c in self.list(limit=1000)
+                c["title"] for c in self.list_sessions(limit=1000)
                 if (c["title"] or "").startswith(text)
             ]
             if len(hits) > 1:
                 return None, f"标题前缀 {text!r} 匹配多个会话：{'、'.join(hits)}"
-        return None, f"找不到会话 {text}（lithe-cli sessions 查看）"
+        return None, f"找不到会话 {text}（lithe sessions 查看）"
 
     def latest(self) -> dict | None:
-        rows = self.list(limit=1)
+        rows = self.list_sessions(limit=1)
         return self.get(rows[0]["id"]) if rows else None
 
     # -- queries --------------------------------------------------------------
 
-    def list(self, limit: int = 40) -> list[dict]:
+    def list_sessions(self, limit: int = 40) -> list[dict]:
         """Conversation summaries, newest activity first (kernel v2 store)."""
         return self.store.conversation_summaries(self.user_id, limit=limit)
 
     def summary(self, conversation_id: int) -> dict | None:
-        for row in self.list(limit=1000):
+        for row in self.list_sessions(limit=1000):
             if row["id"] == conversation_id:
                 return row
         return None
 
-    def runs(self, conversation_id: int) -> list:
+    def runs(self, conversation_id: int) -> list[StoredRun]:
         return self.store.runs_for_conversation(conversation_id, self.user_id)
 
     def history(self, conversation_id: int) -> list[dict]:

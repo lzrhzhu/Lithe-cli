@@ -90,9 +90,9 @@ class TuiState:
         self._turn_output_tokens = 0
         self._turn_cached_tokens = 0
         self._done_seen = True
-        self.context_tokens = None
-        self.context_window = None
-        self.context_percent = None
+        self.context_tokens: int | None = None
+        self.context_window: int | None = None
+        self.context_percent: float | None = None
         self.reasoning_effort: str | None = None
         # Endpoint view for the sidebar's 模型 section (provider preset,
         # "provider · transport" dialect label, sampling knobs). Set by the

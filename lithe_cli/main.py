@@ -1,10 +1,11 @@
 """The `lithe` command-line entry point.
 
 Subcommands:
-  run TASK     one-shot task against the configured endpoint
+  run TASK     one-shot task against the configured endpoint (`-` = stdin;
+               --resume/-c appends a turn to a stored conversation)
   chat         interactive session (persistent, switchable conversations)
   sessions     list / rename / delete stored conversations
-  models       list the endpoint's models (GET /models)
+  models       list the endpoint's models (GET /models, per provider protocol)
   tools        list the tools this CLI registers
   runs         list stored runs
   log RUN_ID   show a stored run's messages and actions
@@ -21,13 +22,23 @@ On a TTY, run/chat with no endpoint at all launch the setup wizard
 current directory unless --workspace says else. `lithe chat` conversations
 persist as kernel conversations: --continue resumes the latest, --resume
 ID|标题 picks one, and inside the TUI F3/F4 switch session/model live.
+
+Front-ends: run/chat open the full-screen Textual UI on a TTY and print
+plain lines otherwise; `--plain` (LITHE_PLAIN=1) forces the lines, and
+`run --resume` / `run -c` always use them (a scripted continuation must
+look and exit the same on a TTY as on a pipe). `lithe run` maps the
+turn's final status onto an exit code (ui.exit_code_for); runs/sessions/
+log/models take `--json` for one machine-readable document on stdout.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import sys
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, cast
 
 from lithe import __version__ as lithe_version
 from lithe.bundles import JsonlRunStore
@@ -36,17 +47,26 @@ from . import __version__
 from . import prompts
 from .cli_parser import build_parser
 from .agent import build_registry, execute, render_event, sandbox_backend, undo_safely
-from .config import config_file, load_config, require_endpoint
+from .config import ENV_PLAIN, Config, config_file, load_config, require_endpoint
+from .diag import configure_logging
 from .prompts import open_history
 from .present import screen_supported
-from .ui import BOLD, CYAN, GREEN, RED, YELLOW, configure, truncate, ui
+from .ui import BOLD, CYAN, GREEN, RED, YELLOW, configure, exit_code_for, truncate, ui
+
+if TYPE_CHECKING:
+    from io import TextIOWrapper
+
+    from lithe import ToolSpec
+
+    from .workbench import Workbench
 
 
-def _cmd_tools(cfg: Any) -> int:
+def _cmd_tools(cfg: Config) -> int:
     reg = build_registry(cfg)
     rows = []
     for name in sorted(reg.names()):
-        spec = reg.spec(name)
+        # the name came from reg.names(), so the lookup cannot miss
+        spec = cast("ToolSpec", reg.spec(name))
         cat = spec.category.name if spec.category is not None else "?"
         desc = (spec.description or "").splitlines()[0]
         rows.append([name, cat.upper(), truncate(desc, 64)])
@@ -54,9 +74,52 @@ def _cmd_tools(cfg: Any) -> int:
     return 0
 
 
-def _cmd_runs(cfg: Any, limit: int) -> int:
+def _print_json(obj: Any) -> None:
+    """The one `--json` document. ``ensure_ascii=False`` keeps Chinese
+    titles readable, ``indent=2`` makes diffs of the output meaningful,
+    and ``default=str`` turns any non-JSON-native store value into text
+    instead of failing the dump on it."""
+    print(json.dumps(obj, ensure_ascii=False, indent=2, default=str))
+
+
+def _fail(text: str, as_json: bool = False) -> None:
+    """A red diagnostic line. Under ``--json`` it goes to stderr: stdout
+    must stay exactly one JSON document, so a consumer that parses it
+    after a zero exit never trips over a prose line."""
+    print(ui.s(text, RED), file=sys.stderr if as_json else sys.stdout)
+
+
+def _run_fields(r) -> dict:
+    """One stored run as the JSON-ready dict `runs --json` lists and
+    `log --json` nests under ``run`` (the same fields in both places).
+    The store stamps ``created_at`` / ``finished_at`` as epoch seconds and
+    they are passed through as such; ``duration_s`` is their difference,
+    None while a run is still open."""
+    duration = (r.finished_at - r.created_at
+                if r.created_at is not None and r.finished_at is not None
+                else None)
+    return {
+        "run_id": r.run_id,
+        "status": r.status,
+        "steps": r.steps,
+        "cost": r.cost,
+        "model": r.model,
+        "task": r.task,
+        "created_at": r.created_at,
+        "finished_at": r.finished_at,
+        "conversation_id": r.conversation_id,
+        "error": r.error,
+        "duration_s": duration,
+    }
+
+
+def _cmd_runs(cfg: Config, limit: int, as_json: bool = False) -> int:
     store = JsonlRunStore(cfg.store_dir)
     runs = store.list_runs(cfg.user_id, limit=limit)
+    if as_json:
+        # Same order as the table (newest last), so the two outputs line up.
+        _print_json([_run_fields(r) for r in reversed(runs)])
+        return 0
     if not runs:
         print(ui.s(f"（{cfg.store_dir} 下没有 run 记录）", YELLOW))
         return 0
@@ -79,12 +142,21 @@ def _cmd_runs(cfg: Any, limit: int) -> int:
     return 0
 
 
-def _cmd_log(cfg: Any, run_id: str) -> int:
+def _cmd_log(cfg: Config, run_id: str, as_json: bool = False) -> int:
     store = JsonlRunStore(cfg.store_dir)
     run = store.get_run(run_id, cfg.user_id)
     if run is None:
-        print(ui.s(f"找不到 run {run_id}（user={cfg.user_id}）", RED))
+        _fail(f"找不到 run {run_id}（user={cfg.user_id}）", as_json)
         return 1
+    if as_json:
+        _print_json({
+            "run": _run_fields(run),
+            "messages": store.messages_for_run(run_id, cfg.user_id),
+            "actions": [{"id": a.id, "kind": a.kind, "target": a.target,
+                         "status": a.status}
+                        for a in store.list_actions(run_id, cfg.user_id)],
+        })
+        return 0
     from .ui import fmt_duration
 
     duration = (fmt_duration(run.finished_at - run.created_at)
@@ -115,7 +187,7 @@ def _cmd_log(cfg: Any, run_id: str) -> int:
     return 0
 
 
-def _cmd_sessions(cfg: Any, args: Any) -> int:
+def _cmd_sessions(cfg: Config, args: Any) -> int:
     from .sessions import SessionManager, format_session_rows
 
     mgr = SessionManager(JsonlRunStore(cfg.store_dir), cfg.user_id)
@@ -153,7 +225,13 @@ def _cmd_sessions(cfg: Any, args: Any) -> int:
         mgr.delete(row["id"])
         print(ui.s(f"✓ 已删除会话 #{row['id']}（runs 保留，lithe log 仍可查）", GREEN))
         return 0
-    rows = mgr.list(limit=args.limit)
+    rows = mgr.list_sessions(limit=args.limit)
+    if args.json:
+        # Verbatim summary dicts: the store's shape is the contract, so a
+        # consumer scripts against what `SessionManager.list_sessions()`
+        # returns.
+        _print_json(rows)
+        return 0
     if not rows:
         print(ui.s(f"（{cfg.store_dir} 下没有会话记录）", YELLOW))
         return 0
@@ -163,45 +241,77 @@ def _cmd_sessions(cfg: Any, args: Any) -> int:
     return 0
 
 
-def _cmd_models(cfg: Any, cached_only: bool = False) -> int:
-    from .profiles import ProfileStore, fetch_models
+def _cmd_models(cfg: Config, cached_only: bool = False, as_json: bool = False) -> int:
+    """`lithe models`: the endpoint's model list, cached into the profile.
+
+    The request follows the profile's provider protocol
+    (:func:`lithe_cli.profiles.list_models`), and a failure prints that
+    function's real reason: a 401 from a ``messages`` endpoint used to be
+    reported as 「连不上」 because the old path only knew the Bearer
+    header the endpoint never accepts. ``--json`` keeps stdout to the
+    id list alone (the cache is still written); a failed fetch then puts
+    the reason on stderr and the cached list on stdout, exit code 1.
+    """
+    from .profiles import ProfileStore, list_models
 
     if not (cfg.base_url and cfg.api_key):
-        print(ui.s("缺少 base_url/api_key，无法列出模型。", RED))
+        _fail("缺少 base_url/api_key，无法列出模型。", as_json)
         return 1
     store = ProfileStore()
-    cached = None
+    saved: dict = {}
     if cfg.profile:
         try:
-            cached = store.endpoint(cfg.profile).get("cached_models")
+            saved = store.endpoint(cfg.profile)
         except SystemExit:
-            cached = None
+            saved = {}  # the profile vanished since load_config: its keys still work
+    cached = saved.get("cached_models")
     if cached_only:
-        for name in cached or []:
-            print(name)
-        if not cached:
-            print(ui.s("（该档案还没有缓存的模型列表）", YELLOW))
-            return 0 if cached else 1
-        return 0
-    models = fetch_models(cfg.base_url, cfg.api_key)
-    if models is None:
-        print(ui.s(f"✗ 连不上 {cfg.base_url}/models", RED))
-        if cached:
-            print(ui.s("（使用上次缓存：）", YELLOW))
-            for name in cached:
+        if as_json:
+            _print_json(cached or [])
+        else:
+            for name in cached or []:
                 print(name)
+            if not cached:
+                print(ui.s("（该档案还没有缓存的模型列表）", YELLOW))
+        return 0 if cached else 1
+    # default_headers come from the saved profile, not cfg: a gateway that
+    # needs them for chat calls refuses a listing without them the same way.
+    endpoint = {
+        "base_url": cfg.base_url,
+        "api_key": cfg.api_key,
+        "provider": cfg.provider,
+        "default_headers": saved.get("default_headers") or None,
+    }
+    models, reason = list_models(endpoint)
+    if models is None:
+        reason = reason or "拉取失败"
+        if as_json:
+            print(ui.s(reason, RED), file=sys.stderr)
+            if cached:
+                _print_json(cached)  # the same fallback the plain listing shows
+        else:
+            line = reason if reason.startswith("✗") else f"✗ {reason}"
+            print(ui.s(line, RED))
+            if cached:
+                print(ui.s("（使用上次缓存：）", YELLOW))
+                for name in cached:
+                    print(name)
         return 1
-    for name in models:
-        print(name)
+    if as_json:
+        _print_json(models)
+    else:
+        for name in models:
+            print(name)
+        if cfg.profile:
+            print(ui.s(f"（已缓存到档案 {cfg.profile}，/model 与 F4 可离线选用）", YELLOW))
     if cfg.profile:
         store.cache_models(cfg.profile, models)
-        print(ui.s(f"（已缓存到档案 {cfg.profile}，/model 与 F4 可离线选用）", YELLOW))
     return 0
 
 
 def _cmd_doctor() -> int:
     from .config import default_skills_dir, load_saved_endpoint
-    from .profiles import ProfileStore
+    from .profiles import ProfileStore, masked_key
 
     class _Args:  # doctor reuses load_config over env-only defaults
         api_key = base_url = model = profile = store = workspace = user = None
@@ -212,17 +322,11 @@ def _cmd_doctor() -> int:
     cfg = load_config(_Args())
     print(ui.s(f"lithe-cli {__version__}（lithe {lithe_version}）", CYAN, BOLD))
 
-    def mask(key: str | None) -> str:
-        if not key:
-            return ui.s("未设置", RED)
-        shown = key if len(key) <= 8 else f"{key[:5]}…{key[-4:]}"
-        return shown
-
     if cfg.has_endpoint:
-        endpoint = f"{cfg.model} @ {cfg.base_url}（key: {mask(cfg.api_key)}）"
+        endpoint = f"{cfg.model} @ {cfg.base_url}（key: {masked_key(cfg.api_key)}）"
     else:
         endpoint = ui.s(
-            "未配置（run/chat 会进入交互设置，或先运行 lithe-cli config）", RED
+            "未配置（run/chat 会进入交互设置，或先运行 lithe config）", RED
         )
     print(ui.kv("endpoint", endpoint))
 
@@ -230,7 +334,7 @@ def _cmd_doctor() -> int:
     if saved:
         state = f"已保存 {saved['model']} @ {saved['base_url']}"
     else:
-        state = ui.s("未保存（lithe-cli config 可交互配置）", YELLOW)
+        state = ui.s("未保存（lithe config 可交互配置）", YELLOW)
     print(ui.kv("config", f"{config_file()}（{state}）"))
 
     profiles = ProfileStore().names()
@@ -241,7 +345,7 @@ def _cmd_doctor() -> int:
         )
         print(ui.kv("profiles", f"{listing}（config --use 切换）"))
     else:
-        print(ui.kv("profiles", "未保存（lithe-cli config 配置）"))
+        print(ui.kv("profiles", "未保存（lithe config 配置）"))
 
     try:
         n_sessions = len(
@@ -298,7 +402,7 @@ def _cmd_doctor() -> int:
     return 0
 
 
-def _cmd_undo(cfg: Any, args: Any) -> int:
+def _cmd_undo(cfg: Config, args: Any) -> int:
     """Exit codes: 0 reverted (or dry run), 1 unknown run / reverter
     failures, 3 the run belongs to another workspace (no --force), 4 nothing
     to undo."""
@@ -307,17 +411,20 @@ def _cmd_undo(cfg: Any, args: Any) -> int:
     return outcome.exit_code
 
 
-def _cmd_run(cfg: Any, task: str) -> int:
+def _cmd_run(cfg: Config, task: str) -> int:
+    """`lithe run TASK` in line mode; the exit code is the turn's final
+    status through :func:`lithe_cli.ui.exit_code_for` (0 done, 1 failed,
+    2 cancelled, 3 max_steps, 4 budget_exceeded)."""
     from .agent import interactive_approver
 
     _, done, _ = asyncio.run(execute(cfg, task, approver=interactive_approver()))
-    return 0 if done.get("status") == "done" else 1
+    return exit_code_for(done.get("status"))
 
 
 def _cmd_config(args: Any) -> int:
-    """`lithe-cli config`: inspect profiles or run the endpoint wizard."""
+    """`lithe config`: inspect profiles or run the endpoint wizard."""
     from .config import load_saved_endpoint
-    from .profiles import ProfileStore
+    from .profiles import ProfileStore, masked_key
     from .setup import run_setup_wizard, stdin_is_interactive
 
     store = ProfileStore()
@@ -349,7 +456,7 @@ def _cmd_config(args: Any) -> int:
     if args.model:
         active = store.active_name()
         if not active:
-            print(ui.s("没有已保存档案，先运行 lithe-cli config。", RED))
+            print(ui.s("没有已保存档案，先运行 lithe config。", RED))
             return 1
         store.set_model(active, args.model)
         print(ui.s(f"✓ 档案 {active} 默认模型 → {args.model}", GREEN))
@@ -357,7 +464,7 @@ def _cmd_config(args: Any) -> int:
     if args.provider:
         active = store.active_name()
         if not active:
-            print(ui.s("没有已保存档案，先运行 lithe-cli config。", RED))
+            print(ui.s("没有已保存档案，先运行 lithe config。", RED))
             return 1
         try:
             store.set_provider(active, args.provider)
@@ -374,8 +481,7 @@ def _cmd_config(args: Any) -> int:
     saved = load_saved_endpoint()
     if args.show:
         if saved:
-            key = saved["api_key"]
-            masked = key if len(key) <= 8 else f"{key[:5]}…{key[-4:]}"
+            masked = masked_key(saved.get("api_key"))
             print(ui.kv("config", str(config_file())))
             print(ui.kv("profile", str(store.active_name() or "—")))
             if saved.get("provider"):
@@ -432,7 +538,7 @@ def _print_result_messages(messages) -> None:
         print(ui.s(text, style) if style else text)
 
 
-def _copy_plain(wb: Any, scope: str) -> None:
+def _copy_plain(wb: Workbench, scope: str) -> None:
     """``/copy`` outside the full-screen UI: the store holds the text.
 
     The TUI copies from its live feed; the plain REPL rebuilds the same
@@ -457,25 +563,20 @@ def _copy_plain(wb: Any, scope: str) -> None:
         print(ui.s(f"复制{label}失败：{channel}", RED))
 
 
-def _chat_loop(
-    cfg: Any,
-    resume: str | None = None,
-    continue_latest: bool = False,
-    title: str | None = None,
-) -> int:
-    """Plain (non-TTY) chat: same Workbench and commands as the full screen."""
-    from .agent import interactive_approver
-    from .workbench import Workbench
+def _line_renderer(wb: Workbench, cfg: Config) -> Callable[[int | None, dict], None]:
+    """The line-mode event handler: what the plain REPL and ``run
+    --resume`` print for each workbench event.
 
-    wb = Workbench(cfg)
-    wb.approver = interactive_approver()  # y/n on stdin when a TTY exists
-    opening = wb.open(
-        resume=resume, continue_latest=continue_latest, title=title
-    )
-    _print_result_messages(opening.messages)
+    One function for both paths so they cannot drift apart: the same tool
+    call/result lines, the same ``command_output`` styling, the same undo
+    report, and the same footer — including the newline that closes a
+    streaming line before it. ``pending`` (tool-call start times, the
+    streamed-delta flag) is per subscription, so a second front-end on the
+    same bus keeps its own timing bookkeeping.
+    """
     pending: dict[str, float] = {}
 
-    def _on_event(cid: int, ev: dict) -> None:
+    def _on_event(cid: int | None, ev: dict) -> None:
         t = ev.get("type")
         if t in ("session_busy", "session_idle"):
             return
@@ -502,7 +603,26 @@ def _chat_loop(
                 print()  # close the streaming line before the footer
             ui.footer(ev)
 
-    wb.subscribe(_on_event)
+    return _on_event
+
+
+def _chat_loop(
+    cfg: Config,
+    resume: str | None = None,
+    continue_latest: bool = False,
+    title: str | None = None,
+) -> int:
+    """Plain (non-TTY) chat: same Workbench and commands as the full screen."""
+    from .agent import interactive_approver
+    from .workbench import Workbench
+
+    wb = Workbench(cfg)
+    wb.approver = interactive_approver()  # y/n on stdin when a TTY exists
+    opening = wb.open(
+        resume=resume, continue_latest=continue_latest, title=title
+    )
+    _print_result_messages(opening.messages)
+    wb.subscribe(_line_renderer(wb, cfg))
     print(ui.banner(__version__, cfg.model or "(scripted)", str(cfg.workspace_dir)))
     input_history = open_history()  # FileHistory under $LITHE_HOME, shared runs
     while True:
@@ -549,7 +669,91 @@ def _chat_loop(
     return 0
 
 
-def _run_textual(cfg: Any, task: str | None, mode: str, args: Any) -> int:
+def _cmd_run_resume(
+    cfg: Config,
+    task: str,
+    resume: str | None = None,
+    continue_latest: bool = False,
+) -> int:
+    """``lithe run --resume ID|标题`` / ``run -c``: one turn of a stored
+    conversation, always in line mode.
+
+    A scripted continuation (a cron job appending to last night's session,
+    an editor sending a follow-up) must print the same lines and exit with
+    the same code on a TTY as on a pipe, so this path never opens the
+    full-screen UI whatever ``screen_supported()`` says. The exit code is
+    the turn's final status through :func:`lithe_cli.ui.exit_code_for`.
+    """
+    from .agent import interactive_approver
+    from .workbench import Workbench
+
+    wb = Workbench(cfg)
+    wb.approver = interactive_approver()  # y/n on stdin when a TTY exists
+    try:
+        opening = wb.open(resume=resume, continue_latest=continue_latest)
+    except SystemExit as exc:
+        # The session manager's own wording ("找不到会话 …") is the diagnosis.
+        print(ui.s(str(exc.code), RED))
+        return 1
+    _print_result_messages(opening.messages)
+    status: dict[str, str | None] = {}
+
+    def _record_status(cid: int | None, ev: dict) -> None:
+        # session_idle is the workbench's "turn over" signal; it carries the
+        # final status even when the run died before emitting a `done`.
+        if ev.get("type") == "session_idle":
+            status["value"] = ev.get("status")
+
+    wb.subscribe(_line_renderer(wb, cfg))
+    wb.subscribe(_record_status)
+    asyncio.run(wb.run_turn(task))
+    return exit_code_for(status.get("value"))
+
+
+def _task_from_stdin() -> str | None:
+    """``lithe run -``: the task is stdin in its entirety; None — after a
+    red line — when there is nothing to run.
+
+    A TTY means nobody piped anything in, and reading it would sit there
+    blocking the terminal until a Ctrl+D the user has no reason to type.
+    A blank pipe is almost always an upstream command that failed quietly
+    (``make task.txt | lithe run -`` after a failed make): both refuse
+    with the pipe syntax spelled out instead of running an empty task.
+    """
+    hint = "`-` 需要通过管道传入任务，例如 cat task.txt | lithe run -"
+    stdin = sys.stdin
+    isatty = getattr(stdin, "isatty", None)
+    if isatty is not None and isatty():
+        print(ui.s(hint, RED))
+        return None
+    try:
+        text = stdin.read() if stdin is not None else ""
+    except UnicodeDecodeError:
+        # Same handling as a bad line in the plain REPL: say what to fix,
+        # do not take the whole command down with a traceback.
+        print(ui.s(
+            "读取 stdin 失败：内容不是当前终端编码能解码的文本；"
+            "请以 UTF-8 传入（如先执行 chcp 65001 或设置 PYTHONUTF8=1）。",
+            RED,
+        ))
+        return None
+    if not text.strip():
+        print(ui.s(f"stdin 为空或只有空白。{hint}", RED))
+        return None
+    return text
+
+
+def _plain_requested(args: Any) -> bool:
+    """``--plain`` or ``LITHE_PLAIN=1``: the line-mode front-end, even on a
+    TTY. An escape hatch for editors' embedded terminals, slow SSH links
+    and anyone who does not want a full-screen UI; the env form serves
+    launchers that cannot add a flag. Only run/chat define ``plain``."""
+    if getattr(args, "plain", False):
+        return True
+    return os.environ.get(ENV_PLAIN, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _run_textual(cfg: Config, task: str | None, mode: str, args: Any) -> int:
     try:
         from .ttui import run_textual_screen
     except ImportError as exc:  # pragma: no cover - depends on install
@@ -567,9 +771,14 @@ def main(argv: list[str] | None = None) -> int:
     # so nothing changes there).
     for _stream in (sys.stdout, sys.stderr):
         try:
-            _stream.reconfigure(errors="replace")
+            # TextIO has no reconfigure; a real console stream is a
+            # TextIOWrapper, anything else hits the AttributeError below
+            cast("TextIOWrapper", _stream).reconfigure(errors="replace")
         except (AttributeError, ValueError):
             pass
+    # LITHE_LOG: a rotating diagnostic log under $LITHE_HOME/logs — off
+    # unless asked for, never raises, never carries keys or message text.
+    configure_logging()
     args = build_parser().parse_args(argv)
     if args.command is None:
         build_parser().print_help()
@@ -586,15 +795,31 @@ def main(argv: list[str] | None = None) -> int:
 
 def _dispatch(args: Any) -> int:
     cfg = load_config(args)
-    configure(cfg.color)
+    as_json = bool(getattr(args, "json", False))
+    # `--json` promises a machine-readable stdout, so the flag outranks
+    # --color and the TTY auto-detection: no escape code may reach it.
+    configure(False if as_json else cfg.color)
+    plain = _plain_requested(args)
     if args.command == "run":
+        task = args.task
+        if task == "-":
+            # Read before any front-end choice (and before the endpoint
+            # check, which may interview the user on a TTY): both the line
+            # renderer and the full-screen UI take the task as a string.
+            task = _task_from_stdin()
+            if task is None:
+                return 2
         require_endpoint(cfg, interactive=not args.no_setup)
-        if screen_supported():
-            return _run_textual(cfg, args.task, "run", args)
-        return _cmd_run(cfg, args.task)
+        if args.resume or args.cont:
+            return _cmd_run_resume(
+                cfg, task, resume=args.resume, continue_latest=args.cont
+            )
+        if screen_supported() and not plain:
+            return _run_textual(cfg, task, "run", args)
+        return _cmd_run(cfg, task)
     if args.command == "chat":
         require_endpoint(cfg, interactive=not args.no_setup)
-        if screen_supported():
+        if screen_supported() and not plain:
             return _run_textual(cfg, None, "chat", args)
         return _chat_loop(
             cfg,
@@ -607,11 +832,11 @@ def _dispatch(args: Any) -> int:
     if args.command == "sessions":
         return _cmd_sessions(cfg, args)
     if args.command == "models":
-        return _cmd_models(cfg, cached_only=args.cached)
+        return _cmd_models(cfg, cached_only=args.cached, as_json=args.json)
     if args.command == "runs":
-        return _cmd_runs(cfg, args.limit)
+        return _cmd_runs(cfg, args.limit, as_json=args.json)
     if args.command == "log":
-        return _cmd_log(cfg, args.run_id)
+        return _cmd_log(cfg, args.run_id, as_json=args.json)
     if args.command == "undo":
         return _cmd_undo(cfg, args)
     if args.command == "doctor":

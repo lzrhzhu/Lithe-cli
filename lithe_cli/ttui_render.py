@@ -20,6 +20,8 @@ being eaten by a markup parser.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from typing import Any, TypeGuard
 
 from rich.console import Group
 from rich.markup import escape
@@ -130,7 +132,8 @@ def sidebar_sections(state: TuiState) -> list[dict]:
     tcolors = {"pending": "dim", "in_progress": "yellow",
                "completed": "green", "cancelled": "dim"}
     for todo in state.todos[-5:]:
-        status = todo.get("status")
+        # kernel dict value; unknown and missing statuses take the defaults
+        status: Any = todo.get("status")
         lines.append(f"[{tcolors.get(status, 'dim')}]"
                      f"{marks.get(status, '[ ]')} {todo.get('content', '')}[/]")
     sections.append({"id": "todos", "title": "待办",
@@ -406,12 +409,18 @@ def markdown_text_lines(text: str) -> list[Text | Syntax]:
     return out
 
 
+def _all_text(items: Sequence[Text | Syntax]) -> TypeGuard[Sequence[Text]]:
+    """Narrowing helper: True when every rendered line is a plain Text
+    (mypy cannot infer that from ``all(isinstance(...))`` inline)."""
+    return all(isinstance(item, Text) for item in items)
+
+
 def markdown_text(text: str) -> Text | Group:
     """The same rendering as one renderable (the streaming slot): a
     single Text when every line is text, else a Group stacking the
     highlighted code blocks between the lines."""
     items = markdown_text_lines(text)
-    if all(isinstance(item, Text) for item in items):
+    if _all_text(items):
         return Text("\n").join(items)
     return Group(*items)
 

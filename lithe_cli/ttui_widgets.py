@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from rich.console import Group
 from rich.syntax import Syntax
@@ -18,6 +18,18 @@ from textual.selection import Selection
 from textual.widgets import Button, Input, Label, ListItem, ListView, Static, TextArea
 
 from .ui import display_width, truncate
+
+if TYPE_CHECKING:
+    from prompt_toolkit.history import History
+    from textual.visual import VisualType
+
+    class _CopyMenuApp(Protocol):
+        """The slice of the app this pane depends on (LitheApp gets
+        ``open_copy_menu`` from CopyMixin; ttui_widgets cannot import the
+        app without a cycle, so the pane names the one method it calls)."""
+
+        def open_copy_menu(self) -> None: ...
+
 
 # -- input: completion + persistent history ------------------------------------
 
@@ -78,9 +90,10 @@ class HistoryInput(TextArea):
                 priority=True),
     ]
 
-    def __init__(self, *args, file_history=None, **kwargs):
+    def __init__(self, *args: Any, file_history: History | None = None,
+                 **kwargs: Any):
         super().__init__(*args, **kwargs)
-        self.file_history = file_history
+        self.file_history: History | None = file_history
         self._lines: list[str] = []
         self._pos: int | None = None
         self._draft = ""
@@ -178,7 +191,7 @@ class HistoryInputSubmitted(Message):
 class WbEvent(Message):
     """One Workbench event, marshalled into the UI message pump."""
 
-    def __init__(self, cid: int, ev: dict) -> None:
+    def __init__(self, cid: int | None, ev: dict) -> None:
         super().__init__()
         self.cid = cid
         self.ev = ev
@@ -222,7 +235,7 @@ class ConversationPane(VerticalScroll):
         stop = getattr(event, "stop", None)
         if callable(stop):  # keep the app's own handler from firing twice
             stop()
-        self.app.open_copy_menu()
+        cast("_CopyMenuApp", self.app).open_copy_menu()
 
 
 def _plain_shadow(content: object) -> str:
@@ -259,7 +272,8 @@ class SelectableStatic(Static):
 
     def update(self, content: object = "", *, layout: bool = True) -> None:
         self._selection_text = _plain_shadow(content)
-        super().update(content, layout=layout)
+        # callers only ever pass Static a renderable; ``object`` is the shadow's input type
+        super().update(cast("VisualType", content), layout=layout)
 
     def get_selection(self, selection: Selection) -> tuple[str, str] | None:
         if not self._selection_text:
@@ -542,8 +556,10 @@ class PickerModal(ModalScreen):
         Binding("a", "letter('a')", show=False),
         Binding("f", "letter('f')", show=False),
         # In-place toggle for the settings picker: flips the focused row
-        # without dismissing, so several knobs change in one visit.
-        Binding("space", "toggle", "切换（不关闭）", priority=True),
+        # without dismissing, so several knobs change in one visit. (Named
+        # toggle_row: a bare action_toggle would override DOMNode's generic
+        # attribute toggle, whose signature takes an attribute name.)
+        Binding("space", "toggle_row", "切换（不关闭）", priority=True),
     ]
 
     def __init__(self, title: str, items: list[tuple[dict, str]],
@@ -558,7 +574,9 @@ class PickerModal(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="picker"):
-            yield Static(self.title, id="picker-title")
+            # Screen.title is Reactive[str | None] in Textual; every modal
+            # here sets it from its own required ``title`` argument
+            yield Static(cast(str, self.title), id="picker-title")
             yield ListView(
                 *[ListItem(Label(label)) for _payload, label in self.items],
                 id="picker-list",
@@ -591,7 +609,7 @@ class PickerModal(ModalScreen):
         payload = self._current_payload()
         self.dismiss(("letter", name, payload) if name else None)
 
-    def action_toggle(self) -> None:
+    def action_toggle_row(self) -> None:
         """Flip the focused row in place: the ``live_toggle`` callback
         applies the change and returns a rebuilt label (``None`` when the
         row is not toggleable); the modal stays open."""
@@ -608,7 +626,8 @@ class PickerModal(ModalScreen):
         self.items[index] = (payload, label)
         row = view.children[index]
         if row.children:
-            row.children[0].update(label)
+            # each ListItem wraps exactly one Label (see compose)
+            cast(Label, row.children[0]).update(label)
 
 
 # -- forms ------------------------------------------------------------------------
@@ -654,7 +673,7 @@ class FormModal(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="picker"):
-            yield Static(self.title, id="picker-title")
+            yield Static(cast(str, self.title), id="picker-title")
             with Vertical(id="form-fields"):
                 for f in self.fields:
                     with Horizontal(classes="form-row"):
@@ -820,7 +839,7 @@ class ConfirmModal(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="picker"):
-            yield Static(self.title, id="picker-title")
+            yield Static(cast(str, self.title), id="picker-title")
             # 命令行与按键说明各用各的 id：Textual 要求同一父级下 id 唯一，
             # 早前两处都叫 picker-hint，push_screen 时直接 MountError。
             yield Static(self.command, id="picker-command")

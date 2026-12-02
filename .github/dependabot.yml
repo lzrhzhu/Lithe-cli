@@ -1,0 +1,15 @@
+# Dependency update pull requests: Python packages (pyproject.toml at the
+# repo root) and the actions the workflows pin, both weekly and capped at
+# five open PRs each so a quiet week does not turn into a review backlog.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

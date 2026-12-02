@@ -4,14 +4,31 @@ paths, model listings, and the /models fetch."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from typing import TYPE_CHECKING, cast
 
 from ..commands import ActionResult
+from ..diag import log, safe_endpoint, safe_host
 from .settings import REASONING_LEVELS
+
+if TYPE_CHECKING:
+    from ..config import Config
+    from ..profiles import ProfileStore
+    from ..sessions import SessionManager
 
 
 class EndpointMixin:
+    # Provided by the class the Workbench combines this mixin with
+    # (WorkbenchCore / SettingMixin). Annotations only: no value, so nothing
+    # is added at runtime and the MRO keeps resolving to the real methods.
+    cfg: Config
+    profiles: ProfileStore
+    sessions: SessionManager
+    current: dict | None
+    _apply_endpoint: Callable[[dict], None]
+    set_setting: Callable[..., ActionResult]
 
-    def _fetch_models(self, endpoint: dict, timeout: float = 10.0) -> list:
+    def _fetch_models(self, endpoint: dict, timeout: float = 10.0) -> list[str] | None:
         """Fetch through the package attribute: tests monkeypatch
         lithe_cli.workbench.fetch_models_for."""
         from lithe_cli import workbench as wb
@@ -55,9 +72,11 @@ class EndpointMixin:
         """
         seen: set[tuple[str, str]] = set()
         out: list[tuple[str, str]] = []
-        for row in self.sessions.list(limit=50):
+        for row in self.sessions.list_sessions(limit=50):
             meta = row.get("meta") or {}
-            pair = (meta.get("profile"), meta.get("model"))
+            # a (profile, model) pair once both halves are non-empty
+            pair = cast("tuple[str, str]",
+                        (meta.get("profile"), meta.get("model")))
             if pair[0] and pair[1] and pair not in seen:
                 seen.add(pair)
                 out.append(pair)
@@ -163,6 +182,7 @@ class EndpointMixin:
             result.say("err", "缺少模型名")
             return result
         self.cfg.model = name
+        log.info("切换模型 %s", safe_endpoint(self.cfg))
         if save and self.cfg.profile:
             self.profiles.set_model(self.cfg.profile, name)
             result.say("ok", f"模型已切换为 {name}（已存为档案 {self.cfg.profile} 默认）")
@@ -221,6 +241,7 @@ class EndpointMixin:
         # preset would layer one vendor's transport over another's endpoint.
         self._apply_endpoint(endpoint)
         self.cfg.profile = name
+        log.info("切换档案 %s", safe_endpoint(self.cfg))
         if self.current is not None:
             self.sessions.set_meta(
                 self.current["id"], {"profile": name, "model": self.cfg.model}
@@ -362,7 +383,7 @@ class EndpointMixin:
         if scope == "all":
             names = self.profiles.names()
             if not names:
-                result.say("warn", "没有已保存档案（lithe-cli config 配置）")
+                result.say("warn", "没有已保存档案（lithe config 配置）")
                 return result
             pairs = []
             for name in names:
@@ -380,6 +401,12 @@ class EndpointMixin:
             ])
             for (name, _ep), models in zip(pairs, fetched, strict=True):
                 if not models:
+                    # host, never the URL (userinfo/path can carry tokens);
+                    # fetch_models_for swallows the exception, so "failed
+                    # or empty" is the most this can say
+                    log.warning("拉取模型列表失败 profile=%s host=%s 原因=%s",
+                                name, safe_host(_ep.get("base_url")),
+                                "请求失败或返回空列表")
                     result.say("warn", f"✗ {name} 拉取失败或为空")
                     continue
                 self.profiles.cache_models(name, models)
@@ -396,6 +423,9 @@ class EndpointMixin:
                     "provider": provider}
         models = await asyncio.to_thread(self._fetch_models, endpoint)
         if not models:
+            log.warning("拉取模型列表失败 profile=%s host=%s 原因=%s",
+                        self.cfg.profile or "env", safe_host(base_url),
+                        "请求失败或返回空列表")
             result.say("warn", f"拉取失败或为空（{base_url}/models）")
             return result
         if self.cfg.profile:

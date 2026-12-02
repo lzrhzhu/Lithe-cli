@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -1550,5 +1551,93 @@ def test_f7_edit_and_delete_letters(tmp_path, monkeypatch):
             await pilot.press("n")
             await pilot.pause(0.2)
             assert "b" in app.wb.profiles.names()
+
+    asyncio.run(scenario())
+
+
+# -- streaming slot: render throttle ------------------------------------------
+
+def _count_stream_renders(monkeypatch):
+    """Wrap the slot's Markdown renderer so a test can count the full
+    passes over the accumulated buffer (each one re-renders everything)."""
+    import lithe_cli.ttui.app as app_mod
+
+    real = app_mod.markdown_text
+    calls: list[str] = []
+
+    def counting(text):
+        calls.append(text)
+        return real(text)
+
+    monkeypatch.setattr(app_mod, "markdown_text", counting)
+    return calls
+
+
+def test_streaming_renders_are_throttled_but_converge(tmp_path, monkeypatch):
+    """回归：每个 assistant_delta 都把整个累积缓冲重新走一遍 Markdown，
+    对回答长度是二次方开销（14 KB 回答按 4 字符增量 = 3,538 次完整重渲染，
+    实测约 6.6 s CPU）。现在每秒最多约 10 次完整渲染：首个增量立即上屏，
+    心跳补画其余部分，最终文本不受影响。"""
+
+    async def scenario():
+        calls = _count_stream_renders(monkeypatch)
+        app = _app(tmp_path, [])
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            slot = app.query_one("#streaming")
+            app.state.running = True
+            started = time.monotonic()
+            for _ in range(200):
+                app.state.on_event({"type": "assistant_delta", "text": "x"})
+                app._sync_feed()
+            elapsed = time.monotonic() - started
+            # far below one render per delta: the first delta paints at
+            # once, everything inside the window waits. The bound follows
+            # the wall clock the loop actually took — a loaded machine
+            # spreads the same 200 deltas over more throttle windows.
+            bound = max(10, 2 + int(elapsed / 0.1))
+            assert len(calls) <= bound, (
+                f"{len(calls)} full renders for 200 deltas in {elapsed:.2f}s")
+            assert calls[0] == "x"
+            # the waiting render lands on the heartbeat: poll for it — the
+            # 0.12 s timer may fire late under load
+            for _ in range(50):
+                if str(slot.content) == "x" * 200:
+                    break
+                await pilot.pause(0.1)
+            assert str(slot.content) == "x" * 200
+            # the final event folds the text into the feed and clears the
+            # slot at once — a clear is never throttled
+            app.state.on_event({"type": "assistant", "text": "x" * 200})
+            app._sync_feed()
+            assert str(slot.content) == ""
+            await pilot.pause()
+            assert "x" * 200 in _conv_text(app)
+
+    asyncio.run(scenario())
+
+
+def test_pending_stream_render_flushes_after_the_turn_stops(tmp_path):
+    """The heartbeat flush runs before its not-running return: a turn that
+    ends inside the throttle window (cancelled mid-stream) still gets its
+    last text painted instead of freezing on the previous snapshot."""
+
+    async def scenario():
+        app = _app(tmp_path, [])
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            slot = app.query_one("#streaming")
+            app.state.running = True
+            app.state.on_event({"type": "assistant_delta", "text": "partial"})
+            app._sync_feed()
+            assert str(slot.content) == "partial"  # first delta: immediate
+            app.state.on_event({"type": "assistant_delta", "text": " answer"})
+            app._sync_feed()
+            assert app._stream_pending is True
+            assert str(slot.content) == "partial"  # throttled: not painted yet
+            app.state.running = False  # the turn ended inside the window
+            app._tick_thinking()  # heartbeat after the turn: still flushes
+            assert str(slot.content) == "partial answer"
+            assert app._stream_pending is False
 
     asyncio.run(scenario())

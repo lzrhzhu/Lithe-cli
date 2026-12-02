@@ -70,6 +70,13 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sp.add_argument("--mcp", metavar="SPEC",
                         help="MCP servers as JSON array/object or @file (env LITHE_MCP)")
+        sp.add_argument("--instructions", dest="instructions_path", metavar="PATH",
+                        help="workspace instruction file injected into the system "
+                             "prompt (default: the first of LITHE.md / AGENTS.md / "
+                             "CLAUDE.md at the workspace root)")
+        sp.add_argument("--no-instructions", dest="instructions",
+                        action="store_false", default=True,
+                        help="load no workspace instruction file")
         sp.add_argument(
             "--vision", action=argparse.BooleanOptionalAction, default=True,
             help="grant image_info/analyze_image (vision on the main "
@@ -105,6 +112,13 @@ def build_parser() -> argparse.ArgumentParser:
     def runtime(sp: argparse.ArgumentParser) -> None:
         common(sp)
         sp.add_argument("--stream", action="store_true", help="stream tokens as they generate")
+        sp.add_argument(
+            "--plain", action="store_true",
+            help="force the line-mode front-end even on a TTY — the escape "
+                 "hatch for editors' embedded terminals, slow SSH links, and "
+                 "anyone who does not want the full-screen UI "
+                 "(env LITHE_PLAIN=1 means the same)",
+        )
         sp.add_argument(
             "--no-setup", action="store_true",
             help="skip the first-run endpoint wizard (fail hard "
@@ -152,9 +166,31 @@ def build_parser() -> argparse.ArgumentParser:
             "dependent; profile field reasoning_effort; in-session /reasoning)",
         )
 
+    def machine_readable(sp: argparse.ArgumentParser) -> None:
+        """`--json` for the inspecting subcommands only: a run/chat has no
+        single document to print (its output is a stream of events)."""
+        sp.add_argument("--json", action="store_true",
+                        help="machine-readable output: exactly one JSON "
+                             "document on stdout (indent 2), no colors, "
+                             "hint lines or notes; diagnostics go to stderr "
+                             "and keep the exit code nonzero")
+
     run_p = sub.add_parser("run", help="run one task")
     runtime(run_p)
-    run_p.add_argument("task", help="the task for the agent")
+    run_p.add_argument(
+        "task",
+        help="the task for the agent; `-` reads the whole task from stdin "
+             "(cat task.txt | lithe run -) — a TTY or an empty pipe refuses "
+             "with exit code 2",
+    )
+    run_p.add_argument("-c", "--continue", dest="cont", action="store_true",
+                       help="run the task as one turn of the most recent "
+                            "conversation, always in line mode (never the "
+                            "full-screen UI): the scripted continuation")
+    run_p.add_argument("--resume", metavar="ID|标题",
+                       help="run the task as one turn of a stored "
+                            "conversation (id or unique title prefix), "
+                            "always in line mode like --continue")
 
     chat_p = sub.add_parser("chat", help="interactive session")
     runtime(chat_p)
@@ -172,13 +208,15 @@ def build_parser() -> argparse.ArgumentParser:
     sessions_p.add_argument(
         "--export", metavar="ID|标题",
         help="print a conversation as plain text (pipe it: lithe sessions "
-        "--export 12 | pbcopy)",
+             "--export 12 | pbcopy)",
     )
+    machine_readable(sessions_p)
 
     models_p = sub.add_parser("models", help="list the endpoint's models (GET /models)")
     common(models_p)
     models_p.add_argument("--cached", action="store_true",
                           help="show only the cached list, no network")
+    machine_readable(models_p)
 
     tools_p = sub.add_parser("tools", help="list registered tools")
     common(tools_p)
@@ -186,10 +224,12 @@ def build_parser() -> argparse.ArgumentParser:
     runs_p = sub.add_parser("runs", help="list stored runs")
     common(runs_p)
     runs_p.add_argument("--limit", type=int, default=30)
+    machine_readable(runs_p)
 
     log_p = sub.add_parser("log", help="show a run's messages and actions")
     common(log_p)
     log_p.add_argument("run_id")
+    machine_readable(log_p)
 
     undo_p = sub.add_parser("undo", help="revert a run's mutations")
     common(undo_p)

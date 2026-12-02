@@ -5,8 +5,9 @@ layers live on their mixins (ttui.pickers / ttui.copy)."""
 from __future__ import annotations
 
 import asyncio
+import time
 
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -19,7 +20,7 @@ from ..present import (
     TuiState,
     transcript_feed_lines,
 )
-from ..ui import fmt_duration
+from ..ui import exit_code_for, fmt_duration
 from ..ttui_widgets import (
     ConfirmModal, ConversationPane, FoldHead, FoldRow, HistoryInput, SectionHeader, SelectableStatic, SubagentCard,
     ThinkingRow, HistoryInputSubmitted, WbEvent, completion_suggestions,
@@ -36,7 +37,17 @@ from ..ttui_render import (
 from .copy import CopyMixin
 from .pickers import PickerMixin
 
+if TYPE_CHECKING:
+    from ..config import Config
+
 _MAX_FEED = 400  # mounted conversation lines before trimming the oldest
+# Minimum gap between two full renders of the streaming slot. Each render
+# is a Markdown pass over the WHOLE accumulated buffer (not just the new
+# delta), so rendering on every assistant_delta is quadratic in the answer's
+# length: a 14 KB answer in 4-character deltas meant 3,538 full re-renders
+# (~6.6 s of CPU on the machine that measured it). At ~10 renders a second
+# the text still visibly streams, whatever the token rate.
+_STREAM_RENDER_INTERVAL = 0.1
 
 
 class LitheApp(PickerMixin, CopyMixin, App):
@@ -129,7 +140,8 @@ class LitheApp(PickerMixin, CopyMixin, App):
         Binding("ctrl+c", "cancel_or_exit", "取消/退出", priority=True),
     ]
 
-    def __init__(self, cfg, task: str | None, mode: str, args=None):
+    def __init__(self, cfg: Config, task: str | None, mode: str,
+                 args: Any = None):
         super().__init__()
         self.cfg = cfg
         # not `self.task`: Textual's App reserves that attribute name
@@ -146,6 +158,11 @@ class LitheApp(PickerMixin, CopyMixin, App):
         self._collapsed: set[str] = {"usage", "keys"}
         # feed mounting state: block-gap tracks the previous row's class
         self._last_cls: str | None = None
+        # streaming-slot throttle: when the slot was last rendered
+        # (time.monotonic) and whether a newer delta is waiting for the
+        # next window (the heartbeat flushes it)
+        self._stream_rendered_at = 0.0
+        self._stream_pending = False
 
     # -- composition ----------------------------------------------------------
 
@@ -201,7 +218,7 @@ class LitheApp(PickerMixin, CopyMixin, App):
         self.state = self._base_state(self._current_cid())
         self.states: dict[int, TuiState] = {}
         if self._current_cid() is not None:
-            cid = self._current_cid()
+            cid = cast(int, self._current_cid())
             self._load_session_history(self.state, cid)
             self.states[cid] = self.state
         for cls, text in opening:
@@ -373,7 +390,6 @@ class LitheApp(PickerMixin, CopyMixin, App):
 
     def _sync_feed(self) -> None:
         conv = self.query_one("#conv", ConversationPane)
-        streaming = self.query_one("#streaming", Static)
         thinking = self.query_one("#thinking", ThinkingRow)
         # Follow the feed only when the reader is already at (or near) the
         # bottom: scrolling up to re-read earlier output mid-run must stick,
@@ -425,8 +441,8 @@ class LitheApp(PickerMixin, CopyMixin, App):
                 if self._last_cls is not None and self._last_cls != "assistant":
                     classes += " block-gap"
                 self._last_cls = "assistant"
-                for line in markdown_text_lines("\n".join(run)):
-                    conv.mount(SelectableStatic(line, classes=classes,
+                for rich_line in markdown_text_lines("\n".join(run)):
+                    conv.mount(SelectableStatic(rich_line, classes=classes,
                                                 markup=False),
                                before=thinking)
                 continue
@@ -462,10 +478,19 @@ class LitheApp(PickerMixin, CopyMixin, App):
             conv.mount(Static(self._welcome_text(), id="welcome",
                               classes="welcome", markup=True),
                        before=thinking)
-        if self.state.streaming:
-            streaming.update(markdown_text(self.state.streaming))
+        # Throttled streaming render (see _STREAM_RENDER_INTERVAL). An
+        # empty buffer always renders at once: the clear that follows the
+        # final ``assistant`` event must never lag behind the feed rows it
+        # precedes. A non-empty buffer renders at most every interval and
+        # the heartbeat (_tick_thinking) flushes the last pending delta, so
+        # the slot converges on the full text even when the deltas stop
+        # arriving.
+        if (not self.state.streaming
+                or time.monotonic() - self._stream_rendered_at
+                >= _STREAM_RENDER_INTERVAL):
+            self._render_streaming()
         else:
-            streaming.update("")
+            self._stream_pending = True
         for child in conv.children:
             if isinstance(child, SubagentCard):
                 child._block["expanded"] = child._expanded
@@ -479,6 +504,23 @@ class LitheApp(PickerMixin, CopyMixin, App):
             # of the bottom and the next event's at-bottom check mis-reads
             # "still reading up there" and stops following for good.
             conv.call_after_refresh(conv.scroll_end, animate=False)
+
+    def _render_streaming(self) -> None:
+        """Render the accumulated streaming text into the ``#streaming``
+        slot (cleared when nothing is streaming) and stamp the time: the
+        one place the slot is painted, so the throttle in ``_sync_feed``
+        and the heartbeat flush in ``_tick_thinking`` stay in step."""
+        streaming = self.query_one("#streaming", Static)
+        if self.state.streaming:
+            streaming.update(markdown_text(self.state.streaming))
+            self._stream_rendered_at = time.monotonic()
+        else:
+            # A clear also re-opens the window: the first delta of the next
+            # turn paints at once instead of waiting out a window that the
+            # mount-time or end-of-turn empty render had started.
+            streaming.update("")
+            self._stream_rendered_at = 0.0
+        self._stream_pending = False
 
     def _refresh_subagent_lines(self) -> None:
         """Refresh mounted card transcripts after each event, preserving UI."""
@@ -573,7 +615,20 @@ class LitheApp(PickerMixin, CopyMixin, App):
         """Spinner heartbeat while a turn runs: rotate the thinking lane's
         glyph and resync it from the state — long model calls emit no
         kernel events (and one-shot runs bypass the workbench event
-        pump entirely), so without this the lane would sit frozen."""
+        pump entirely), so without this the lane would sit frozen.
+
+        Also flushes a throttled streaming render (see
+        ``_STREAM_RENDER_INTERVAL``), before the not-running return on
+        purpose: a turn can end inside the throttle window (its last
+        delta under 0.1 s before the ``done`` event), and this tick is
+        then the only thing that ever paints that last text — the slot
+        would sit on the previous snapshot until something else synced
+        the feed. Safe because the flush only reads ``state.streaming``
+        and paints the slot: when the final ``assistant`` event folds the
+        text into the feed, ``streaming`` is "" and ``_sync_feed`` clears
+        the slot at once, so no stale text outlives a completed turn."""
+        if self._stream_pending:
+            self._render_streaming()
         if not self.state.running:
             return
         try:
@@ -585,7 +640,9 @@ class LitheApp(PickerMixin, CopyMixin, App):
     # -- workbench events -------------------------------------------------------
 
     def on_wb_event(self, message: WbEvent) -> None:
-        cid, ev = message.cid, message.ev
+        # every emitter call site passes a concrete id (the -1 sentinel
+        # included); WbEvent's ``int | None`` only mirrors _emit's signature
+        cid, ev = cast(int, message.cid), message.ev
         t = ev.get("type")
         if t == "session_busy":
             if cid == self._current_cid():
@@ -729,7 +786,7 @@ class LitheApp(PickerMixin, CopyMixin, App):
         if r.overlay in ("sessions", "model", "set", "reasoning"):
             self._open_picker(r.overlay)
         if r.overlay == "rebuild" and self._current_cid() is not None:
-            self._activate(self._current_cid())
+            self._activate(cast(int, self._current_cid()))
         elif r.changed:
             self._refresh_meta()
             self._refresh_chrome()
@@ -822,11 +879,10 @@ class LitheApp(PickerMixin, CopyMixin, App):
 
 async def _driver(app: LitheApp) -> int:
     await app.run_async()
-    return 0 if app.mode != "run" else (
-        0 if app.state.last_status == "done" else 1)
+    return 0 if app.mode != "run" else exit_code_for(app.state.last_status)
 
 
-def run_textual_screen(cfg, task: str | None, mode: str,
+def run_textual_screen(cfg: Config, task: str | None, mode: str,
                        args: Any = None) -> int:
     """The full-screen driver for `lithe chat` (mode='chat') and `lithe run`."""
     app = LitheApp(cfg, task, mode, args)

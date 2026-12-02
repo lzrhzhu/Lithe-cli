@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import re
 import sys
+from pathlib import Path
 
 from prompt_toolkit import prompt
 from prompt_toolkit.formatted_text import ANSI
-from prompt_toolkit.history import FileHistory, InMemoryHistory
+from prompt_toolkit.history import FileHistory, History, InMemoryHistory
 from prompt_toolkit.validation import ValidationError, Validator
 
 from .ui import RED, YELLOW, ui
@@ -49,15 +50,16 @@ def _pipe_safe() -> bool:
     return True
 
 
-def history_file():
+def history_file() -> Path:
     """Where chat history persists, next to the saved endpoint."""
     from .config import lithe_home
 
     return lithe_home() / "history"
 
 
-def open_history() -> FileHistory:
-    """A FileHistory under ``$LITHE_HOME`` (dir created on demand)."""
+def open_history() -> FileHistory | InMemoryHistory:
+    """A FileHistory under ``$LITHE_HOME`` (dir created on demand); an
+    in-memory history when that directory cannot be created."""
     path = history_file()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -66,7 +68,7 @@ def open_history() -> FileHistory:
     return FileHistory(str(path))
 
 
-def chat_line(message: str, history) -> str:
+def chat_line(message: str, history: History | None) -> str:
     """The chat REPL prompt: colored, history-searchable, paste-safe."""
     if not _pipe_safe():
         return _plain_line(message)

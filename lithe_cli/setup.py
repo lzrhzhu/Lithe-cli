@@ -1,4 +1,4 @@
-"""First-run endpoint setup: the wizard behind `lithe-cli config`.
+"""First-run endpoint setup: the wizard behind `lithe config`.
 
 The CLI still ships no default endpoint — that principle is untouched.
 What changes is the failure mode: on an interactive terminal, a missing

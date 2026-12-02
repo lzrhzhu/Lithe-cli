@@ -169,6 +169,46 @@ def fmt_duration(seconds: float | None) -> str:
     return f"{minutes // 60}h{minutes % 60:02d}m"
 
 
+# `lithe run` exit codes. One table for every front-end — the plain line
+# renderer, `run --resume`, the full-screen one-shot — so a script sees the
+# same number for the same outcome whichever one ran. The keys are the
+# kernel's terminal run statuses; a status that is unknown or never arrived
+# maps to failure, since a missing verdict must never let a CI job pass.
+_EXIT_CODES = {
+    "done": 0,
+    "cancelled": 2,
+    "max_steps": 3,
+    "budget_exceeded": 4,
+}
+EXIT_FAILED = 1
+
+
+def exit_code_for(status: str | None) -> int:
+    """The process exit code for a run's final *status*.
+
+    ======  ==========================  ======================================
+    Code    Status                      Meaning
+    ======  ==========================  ======================================
+    0       ``done``                    the turn ended with a final answer
+    1       ``failed`` /                the run errored, or the model answered
+            ``empty_response``          nothing; a status that is not in this
+            anything unknown or None   table — or never arrived — is a
+                                       failure, never a pass
+    2       ``cancelled``               stopped through the stop handle
+                                       (Ctrl+C); a usage error (argparse,
+                                       ``run -`` without a pipe) is 2 too
+    3       ``max_steps``               the tool-loop step budget ran out
+    4       ``budget_exceeded``         ``--max-cost`` / ``--max-tokens`` was
+                                       crossed
+    ======  ==========================  ======================================
+
+    KeyboardInterrupt never reaches this table: ``main`` turns it into the
+    shell convention 130. The code matters as much as the lines: scripts
+    branch on a cancelled or over-budget run differently than on a crash.
+    """
+    return _EXIT_CODES.get(status or "", EXIT_FAILED)
+
+
 class UI:
     """All terminal output goes through here; ``color`` gates every code."""
 

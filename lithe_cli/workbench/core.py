@@ -2,14 +2,34 @@
 lifecycle (open / switch / rename / delete) the frontends drive."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from lithe.bundles import JsonlRunStore
 
 from ..commands import ActionResult
 from ..config import Config
+from ..diag import log
 from ..profiles import ProfileStore
 from ..sessions import SessionManager
+
+
+# What _emit hands a subscriber: (conversation id, event). Subscribers
+# receive every id the emitter is passed (None included) and their return
+# value is ignored, so any return type is fine.
+Subscriber = Callable[[int | None, dict], object]
+Approver = Callable[[str], Awaitable[bool]]
+
+
+def _title_chars(row: dict) -> int:
+    """A session title's *length*, for log lines only.
+
+    A fresh session is auto-titled from its first task line
+    (``sessions.auto_title``), so the title itself is task text as far as
+    the log is concerned — and task text never reaches it (see
+    :mod:`lithe_cli.diag`). The id lines a session up with ``/sessions``,
+    the length tells a titled session from an untitled one.
+    """
+    return len(row.get("title") or "")
 
 
 class WorkbenchCore:
@@ -22,14 +42,14 @@ class WorkbenchCore:
         # Human-confirmation channel for destructive run_command calls
         # (kernel guard). Line-mode front-ends install a stdin y/n approver;
         # the Textual TUI installs a modal one. None → deny with guidance.
-        self.approver = None
+        self.approver: Approver | None = None
         self.turns: dict[int, dict] = {}
-        self.subscribers: list[Callable[[int, dict], None]] = []
+        self.subscribers: list[Subscriber] = []
         self._tool_names: list[str] | None = None
 
     # -- events ---------------------------------------------------------------
 
-    def subscribe(self, fn: Callable[[int, dict], None]) -> None:
+    def subscribe(self, fn: Subscriber) -> None:
         self.subscribers.append(fn)
 
     def _emit(self, conv_id: int | None, ev: dict) -> None:
@@ -37,7 +57,9 @@ class WorkbenchCore:
             try:
                 fn(conv_id, ev)
             except Exception:  # noqa: BLE001 — a broken UI must not kill turns
-                pass
+                # swallowed on purpose, but no longer silently: the traceback
+                # lands in the diagnostics log (LITHE_LOG) for later reading
+                log.exception("事件订阅者抛出异常（已忽略，轮次继续）")
 
     def busy_ids(self) -> set[int]:
         return set(self.turns)
@@ -64,6 +86,8 @@ class WorkbenchCore:
 
     def new_session(self, title: str | None = None) -> dict:
         self.current = self.sessions.new(title=title, meta=self._meta())
+        log.info("新建会话 id=%s title_chars=%s",
+                 self.current["id"], _title_chars(self.current))
         return self.current
 
     def open(
@@ -75,12 +99,16 @@ class WorkbenchCore:
     ) -> ActionResult:
         """Open the starting session (CLI entry); errors are SystemExit."""
         result = ActionResult()
+        # ids and title lengths only — enough to line a session up with a
+        # /sessions listing; the history itself stays out of the file
         if resume is not None:
             row, err = self.sessions.resolve_exact(resume)
             if row is None:
                 raise SystemExit(err)
             self.current = row
             self.sync_session_pin()
+            log.info("打开会话 id=%s title_chars=%s 来源=resume",
+                     row["id"], _title_chars(row))
             result.say("dim", f"已恢复会话 #{row['id']} {row.get('title') or ''}")
         elif continue_latest:
             row = self.sessions.latest()
@@ -90,6 +118,8 @@ class WorkbenchCore:
             else:
                 self.current = row
                 self.sync_session_pin()
+                log.info("打开会话 id=%s title_chars=%s 来源=continue",
+                         row["id"], _title_chars(row))
                 result.say(
                     "dim",
                     f"已继续最近会话 #{row['id']} {row.get('title') or ''}",
@@ -120,6 +150,7 @@ class WorkbenchCore:
                 # preset's official URL fills it at adopt time, matching
                 # load_config's layering (switching must not blank the
                 # endpoint the way a raw copy would).
+                get_preset: Callable[[str], dict] | None
                 try:
                     from lithe.bundles.providers import get_preset
                 except ImportError:
@@ -176,6 +207,7 @@ class WorkbenchCore:
             return result
         self.current = row
         self.sync_session_pin()
+        log.info("切换会话 id=%s title_chars=%s", row["id"], _title_chars(row))
         result.say(
             "dim",
             f"已切换到会话 #{row['id']} {row.get('title') or ''}"
@@ -202,6 +234,7 @@ class WorkbenchCore:
             result.say("err", err)
             return result
         self.sessions.delete(row["id"])
+        log.info("删除会话 id=%s title_chars=%s", row["id"], _title_chars(row))
         if self.current and self.current["id"] == row["id"]:
             self.current = None
         result.say("dim", f"已删除会话 #{row['id']}（runs 保留，可 lithe log 查看）")
@@ -209,4 +242,4 @@ class WorkbenchCore:
         return result
 
     def session_list(self) -> list[dict]:
-        return self.sessions.list()
+        return self.sessions.list_sessions()

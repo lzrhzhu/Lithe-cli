@@ -4,7 +4,12 @@ kind drives parsing (bool toggles, int/float need a value, enum passes
 verbatim with off = clear)."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from ..commands import ActionResult
+
+if TYPE_CHECKING:
+    from ..config import Config
 
 
 # Session-adjustable settings for /set: (user key, cfg attr, label, kind).
@@ -48,6 +53,12 @@ REASONING_LEVELS = ("off", "minimal", "low", "medium", "high")
 
 
 class SettingMixin:
+    # Provided by the class the Workbench combines this mixin with
+    # (WorkbenchCore). Annotations only: no value, so nothing is added at
+    # runtime and the MRO keeps resolving to the real attribute.
+    cfg: Config
+    _tool_names: list[str] | None
+
     # -- session-adjustable settings (/set) -------------------------------------
 
     def settings_rows(self) -> list[dict]:
@@ -85,6 +96,9 @@ class SettingMixin:
             return result
         ukey, attr, label, kind = defn
         current = getattr(self.cfg, attr)
+        # one variable for every kind: bool toggle, verbatim enum token,
+        # parsed int/float, or None for a cleared knob
+        new: bool | str | int | float | None
         if kind == "bool":
             token = value.strip().lower()
             if not token:

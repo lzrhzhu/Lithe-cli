@@ -11,7 +11,8 @@ plain per-line REPL and the tests all go through
    covers terminals without those tools, including remote sessions —
    ``app`` is optional because only a full-screen front-end has one;
 3. a plain file under ``$LITHE_HOME`` (``clipboard-<ts>.txt``), so a copy
-   is never a silent no-op on a terminal where neither works.
+   is never a silent no-op on a terminal where neither works. These
+   last-resort copies are pruned after :data:`CLIPBOARD_KEEP_DAYS`.
 
 Everything is best-effort: failures come back as a reason string instead
 of an exception, because a copy the user cannot find is worth reporting,
@@ -32,6 +33,10 @@ from typing import Any
 from .config import lithe_home
 
 _TIMEOUT = 5  # seconds: a wedged clipboard helper must not freeze the UI
+# On a terminal with no clipboard channel every copy lands as a file under
+# $LITHE_HOME, forever. A week covers "paste it tomorrow, on another
+# machine" without turning the directory into a transcript archive.
+CLIPBOARD_KEEP_DAYS = 7
 
 
 def native_clipboard_command() -> list[str] | None:
@@ -71,7 +76,13 @@ def pipe_to_clipboard(text: str, argv: list[str]) -> bool:
 
 
 def write_clipboard_file(text: str, home: Path | None = None) -> Path | None:
-    """Last-resort copy: the text as ``$LITHE_HOME/clipboard-<ts>.txt``."""
+    """Last-resort copy: the text as ``$LITHE_HOME/clipboard-<ts>.txt``.
+
+    Then the copies older than :data:`CLIPBOARD_KEEP_DAYS` go, so the
+    directory holds a rolling week of last resorts instead of every copy
+    ever made. Pruning runs *after* the write and outside its try: it is
+    housekeeping, and must never cost the copy it follows.
+    """
     base = Path(home) if home is not None else lithe_home()
     try:
         base.mkdir(parents=True, exist_ok=True)
@@ -80,7 +91,33 @@ def write_clipboard_file(text: str, home: Path | None = None) -> Path | None:
                         encoding="utf-8")
     except OSError:
         return None
+    _prune_old_copies(base, keep=path)
     return path
+
+
+def _prune_old_copies(base: Path, keep: Path) -> None:
+    """Delete ``clipboard-*.txt`` under *base* older than the keep window.
+
+    *keep* — the copy just written — survives whatever its mtime says
+    (a reset wall clock must not eat the newest copy). One undeletable
+    entry (a directory wearing the name, a permission problem) is skipped
+    rather than allowed to stop the rest, and nothing here raises: the
+    caller has already handed the user their copy.
+    """
+    cutoff = time.time() - CLIPBOARD_KEEP_DAYS * 86400
+    try:
+        candidates = list(base.glob("clipboard-*.txt"))
+    except OSError:
+        return
+    for old in candidates:
+        if old == keep:
+            continue
+        try:
+            if old.stat().st_mtime >= cutoff:
+                continue
+            old.unlink()
+        except OSError:
+            continue
 
 
 async def deliver_clipboard(

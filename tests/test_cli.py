@@ -571,7 +571,8 @@ def test_system_prompt_puts_each_capability_on_its_own_line():
     from lithe_cli.config import Config
 
     prompt = build_system_prompt(Config(code=True, shell=True))
-    assert "汇报结果。\n可以用 run_code" in prompt
+    # the base prompt now ends with the follow-the-user's-language rule
+    assert "用英文就用英文）。\n可以用 run_code" in prompt
     assert "\n可以用 run_command" in prompt
 
 
@@ -893,7 +894,7 @@ def test_run_without_endpoint_exits(tmp_path, monkeypatch, capsys):
     assert e.value.code is not None
     # SystemExit built from a string carries the message as its code.
     assert ENV_API_KEY in str(e.value.code)
-    assert "lithe-cli config" in str(e.value.code)
+    assert "lithe config" in str(e.value.code)
 
 
 def test_saved_config_file_fills_endpoint(tmp_path, monkeypatch):
@@ -1253,3 +1254,32 @@ def test_config_reads_env_and_flags(monkeypatch, tmp_path):
     assert cfg.max_steps == 7
     assert cfg.store_dir == tmp_path / "s"
     assert cfg.has_endpoint
+
+
+def test_undo_plans_with_one_guard_verdict_per_action(tmp_path, monkeypatch):
+    """The clobber guard reads each target from disk, and the plan used to
+    ask it twice per row (three times for a held one). One verdict per
+    action now feeds both lists, with the same outcome as before."""
+    import lithe_cli.agent as agent_mod
+    from lithe_cli.agent import undo_safely
+
+    cfg = make_config(tmp_path, WRITE_THEN_ANSWER)
+    rid, _, _ = asyncio.run(execute(cfg, "把 a.txt 写为 hi"))
+    (cfg.workspace_dir / "a.txt").write_text("user edits", encoding="utf-8")
+    real = agent_mod._clobber_guard
+    asked: list[str] = []
+
+    def counting(ws):
+        guard = real(ws)
+
+        def wrapped(action):
+            asked.append(action.target)
+            return guard(action)
+
+        return wrapped
+
+    monkeypatch.setattr(agent_mod, "_clobber_guard", counting)
+    out = asyncio.run(undo_safely(cfg, rid, quiet=True, dry_run=True))
+    assert len(asked) == 1 and asked[0].endswith("a.txt")
+    assert out.planned == []
+    assert len(out.held) == 1 and "被改动过" in out.held[0]

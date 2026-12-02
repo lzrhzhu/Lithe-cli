@@ -5,13 +5,44 @@ mixin."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from typing import TYPE_CHECKING, cast
 
 from ..ttui_widgets import (
     ConfirmModal, FormModal, HistoryInput, PickerModal,
 )
 
+if TYPE_CHECKING:
+    from textual.app import App
 
-class PickerMixin:
+    from ..config import Config
+    from ..present import TuiState
+    from ..workbench import Workbench
+
+    # PickerMixin is combined with textual's App in LitheApp (MRO
+    # LitheApp -> PickerMixin -> CopyMixin -> App). At runtime _Base is
+    # `object`, so that MRO is untouched; only the type checker sees App as
+    # the base, which keeps the inherited Textual members (push_screen,
+    # screen, query_one) at their real, overloaded signatures instead of
+    # hand-copied annotations on the mixin.
+    _Base = App
+else:
+    _Base = object
+
+
+class PickerMixin(_Base):
+    # Provided by LitheApp (app.py) and the Workbench it owns. Annotations
+    # only: no value, so nothing is added at runtime.
+    wb: Workbench
+    cfg: Config
+    state: TuiState
+    mode: str
+    _model_fav_only: bool
+    _refresh_meta: Callable[[], None]
+    _refresh_chrome: Callable[[], None]
+    _sync_feed: Callable[[], None]
+    _activate: Callable[[int], None]
+
     # -- pickers -------------------------------------------------------------------
 
     def _open_picker(self, name: str) -> None:
@@ -226,8 +257,12 @@ class PickerMixin:
     def _open_profile_form(self, edit_name: str | None) -> None:
         try:
             from lithe.bundles.providers import PRESETS, known_providers
-        except ImportError:
-            PRESETS, known_providers = {}, []
+        except ImportError:  # pragma: no cover - lithe is a hard dependency
+            PRESETS = {}
+
+            def known_providers() -> list[str]:
+                return []
+
         provider_choices = ["none", *known_providers()]
         preset_urls = {n: p.get("base_url") or ""
                        for n, p in PRESETS.items()}
@@ -254,7 +289,7 @@ class PickerMixin:
             except Exception:
                 pass
 
-        fields = [
+        fields: list[dict] = [
             {"name": "profile", "label": "档案名",
              "kind": "text", "default": edit_name or "",
              "placeholder": "如 zhipu / my-router"},
@@ -300,9 +335,11 @@ class PickerMixin:
             return
         try:
             from lithe.bundles.providers import known_providers
-        except ImportError:
-            known_providers = []
-        items = []
+        except ImportError:  # pragma: no cover - lithe is a hard dependency
+            def known_providers() -> list[str]:
+                return []
+
+        items: list[tuple[dict, str]] = []
         for choice in ["none", *known_providers()]:
             label = "none（手写端点）" if choice == "none" else choice
             items.append(({"provider": choice}, f" {label}"))
@@ -383,7 +420,8 @@ class PickerMixin:
             r = self.wb.switch_session(str(result[1]["conv_id"]))
             for cls, text in r.messages:
                 self.state.say(cls, text)
-            self._activate(self.wb.current["id"])
+            # the switch (or an earlier session) guarantees a current row
+            self._activate(cast("dict", self.wb.current)["id"])
         elif kind == "letter" and result[1]:
             getattr(self, result[1])(result[2])
 
@@ -413,7 +451,7 @@ class PickerMixin:
     def _picker_new(self, payload) -> None:
         self.wb.new_session()
         self.state.say("dim", "已开始新会话（/resume 可切回）")
-        self._activate(self.wb.current["id"])
+        self._activate(cast("dict", self.wb.current)["id"])
 
     def _picker_delete(self, payload) -> None:
         if not payload:
@@ -423,7 +461,7 @@ class PickerMixin:
             self.state.say(cls, text)
         if self.wb.current is None:
             self.wb.new_session()
-        self._activate(self.wb.current["id"])
+        self._activate(cast("dict", self.wb.current)["id"])
 
     def _picker_rename(self, payload) -> None:
         prompt = self.query_one("#prompt", HistoryInput)

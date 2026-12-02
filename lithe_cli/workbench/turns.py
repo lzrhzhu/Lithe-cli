@@ -4,14 +4,37 @@ keeps writing into the store and the frontend replays on switch-back."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from typing import TYPE_CHECKING, cast
 
 from lithe import replay_messages
 
 from ..agent import execute, undo_safely
+from ..diag import log
 from ..sessions import auto_title
+
+if TYPE_CHECKING:
+    from lithe.bundles import JsonlRunStore
+
+    from ..config import Config
+    from ..sessions import SessionManager
+    from .core import Approver
 
 
 class TurnMixin:
+    # Provided by the class the Workbench combines this mixin with
+    # (WorkbenchCore). Annotations only: no value, so nothing is added at
+    # runtime and the MRO keeps resolving to the real members.
+    cfg: Config
+    sessions: SessionManager
+    store: JsonlRunStore
+    approver: Approver | None
+    current: dict | None
+    turns: dict[int, dict]
+    _emit: Callable[[int | None, dict], None]
+    _cid: Callable[..., int | None]
+    new_session: Callable[..., dict]
+
     # -- turns ------------------------------------------------------------------
 
     def history_rows(self, conv_id: int) -> list[dict]:
@@ -41,6 +64,8 @@ class TurnMixin:
         self._emit(cid, {"type": "session_busy", "conv_id": cid, "task": task})
         rid: str | None = None
         status: str | None = None
+        # the task's length only — its text never reaches the log (see diag)
+        log.info("轮次开始 session=%s task_chars=%s", cid, len(task))
         try:
             rows = self.history_rows(cid)
             history = replay_messages(rows) if rows else None
@@ -80,12 +105,16 @@ class TurnMixin:
                 })
             self._emit(cid, {"type": "session_idle", "conv_id": cid,
                              "run_id": rid, "status": status})
+            # status None = cancelled before the kernel recorded one
+            log.info("轮次结束 session=%s run=%s status=%s", cid, rid, status)
 
     async def submit(self, task: str) -> asyncio.Task | None:
         """Spawn a turn for the current session (TUI path)."""
         if self.current is None:
             self.new_session()
-        cid = self.current["id"]
+        # new_session() above just stored the row; mypy cannot see through
+        # the call, hence the casts on every read of self.current
+        cid = cast("dict", self.current)["id"]
         if cid in self.turns:
             self._emit(cid, {
                 "type": "error", "message": "本轮还在进行中，请等它结束或 Ctrl+C 取消",
@@ -94,14 +123,14 @@ class TurnMixin:
         # reserve the slot immediately; _run_turn fills in task/stop
         self.turns[cid] = {"task": None, "stop": None}
         return asyncio.get_running_loop().create_task(
-            self._run_turn(self.current, task)
+            self._run_turn(cast("dict", self.current), task)
         )
 
     async def run_turn(self, task: str) -> None:
         """Run one turn to completion (plain REPL path)."""
         if self.current is None:
             self.new_session()
-        cid = self.current["id"]
+        cid = cast("dict", self.current)["id"]
         if cid in self.turns:
             self._emit(cid, {
                 "type": "error", "message": "本轮还在进行中，请等它结束或 Ctrl+C 取消",
@@ -109,7 +138,7 @@ class TurnMixin:
             return
         self.turns[cid] = {"task": None, "stop": None}
         try:
-            await self._run_turn(self.current, task)
+            await self._run_turn(cast("dict", self.current), task)
         finally:
             self.turns.pop(cid, None)
 
@@ -162,6 +191,9 @@ class TurnMixin:
                 return
             rid = runs[-1].run_id
         outcome = await undo_safely(self.cfg, rid, quiet=True)
+        # counts only: held/errors carry file paths, which stay out of the log
+        log.info("撤销 run=%s reverted=%s held=%s errors=%s",
+                 rid, outcome.reverted, len(outcome.held), len(outcome.errors))
         run = self.store.get_run(rid, self.cfg.user_id)
         cid = (run.conversation_id if run is not None else None) or -1
         self._emit(cid, {"type": "undo_done", "run_id": rid,

@@ -48,6 +48,8 @@ import os
 import re
 import sys
 import tempfile
+from collections.abc import Callable
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -62,6 +64,12 @@ DEFAULT_PROFILE = "default"
 # ``reason`` of the HTTPError raised when a models/probe request is redirected
 # away from its origin (see _CredentialGuard).
 REDIRECT_REFUSED = "refusing to forward credentials to another origin"
+# Failure reasons of list_models (see its docstring); the redirect warning
+# keeps its "✗ url …" prefix so the legacy wrappers can print it verbatim.
+REDIRECT_MARK = "已拒绝跟随"
+NOT_A_MODEL_LIST = "响应不是模型列表"
+EMPTY_MODEL_LIST = "端点返回的模型列表为空"
+MISSING_CREDENTIALS = "缺少 base_url/api_key"
 
 
 class _CredentialGuard(HTTPRedirectHandler):
@@ -261,7 +269,8 @@ class ProfileStore:
         data = self.load()
         if selected is not None:
             return selected if selected in data["profiles"] else None
-        return data["active"]
+        active: str | None = data["active"]
+        return active
 
     def endpoint(self, name: str | None = None) -> dict:
         """Endpoint dict for *name* (default: the active profile); {} if none.
@@ -278,7 +287,7 @@ class ProfileStore:
             known = "、".join(sorted(data["profiles"])) or "（无）"
             raise SystemExit(
                 f"未知档案 {name}。可用档案：{known}。"
-                "用 lithe-cli config 交互配置，或 lithe-cli config --list 查看。"
+                "用 lithe config 交互配置，或 lithe config --list 查看。"
             )
         return dict(data["profiles"][name])
 
@@ -365,6 +374,7 @@ class ProfileStore:
         if not raw or raw.lower() in ("none", "off"):
             endpoint.pop("provider", None)
         else:
+            get_preset: Callable[[str], dict] | None
             try:
                 from lithe.bundles.providers import get_preset
             except ImportError:  # kernel not importable in this environment
@@ -413,7 +423,8 @@ class ProfileStore:
 
     def favorites(self) -> list[str]:
         """Qualified ``profile:model`` refs (pruned to live profiles)."""
-        return self.load()["favorites"]
+        favs: list[str] = self.load()["favorites"]
+        return favs
 
     def set_favorites(self, items: list[str]) -> bool:
         data = self.load()
@@ -441,42 +452,84 @@ class ProfileStore:
         return added
 
 
-def _fetch_models_url(url: str, headers: dict, timeout: float) -> list[str] | None:
-    """GET *url* and parse ``data[].id`` items; None on any failure."""
+def _redirect_warning(url: str) -> str:
+    """The loud line for a refused cross-origin redirect (key never left)."""
+    return (f"✗ {url} 重定向到其他域名，为保护 API key {REDIRECT_MARK}"
+            f"（请把最终地址填为 base_url）")
+
+
+def _host(url: str) -> str:
+    """``host[:port]`` of *url* for diagnostics; the URL itself when it has
+    no parsable netloc (then the whole string *is* what the user typed)."""
+    try:
+        netloc = urlsplit(url).netloc
+    except ValueError:  # malformed IPv6 literal and friends
+        netloc = ""
+    return netloc or url
+
+
+def _fetch_models_url(url: str, headers: dict,
+                      timeout: float) -> tuple[list[str] | None, str | None]:
+    """GET *url* and parse ``data[].id`` items: ``(ids, None)`` on success,
+    ``(None, reason)`` on any failure — never raises.
+
+    The request and the parse fail differently on purpose: a socket error
+    means the endpoint was never reached, a 200 without a ``data`` list
+    means it answered something else. Collapsing both into None (the old
+    behavior) is what made `lithe models` report 「连不上」 for a 401.
+    """
     req = Request(url, headers=headers)
     try:
         with urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
+            body = resp.read()
     except HTTPError as exc:
         if redirect_refused(exc):
-            # Loud, not silent: the key would have left the origin.
-            print(f"✗ {url} 重定向到其他域名，为保护 API key 已拒绝跟随"
-                  f"（请把最终地址填为 base_url）", file=sys.stderr)
-        return None
-    except (URLError, OSError, TimeoutError, ValueError):
-        return None
+            return None, _redirect_warning(url)
+        if exc.code in (401, 403):
+            return None, f"端点拒绝了该 key（HTTP {exc.code}）"
+        return None, f"HTTP {exc.code}"
+    except (URLError, OSError, TimeoutError, ValueError, HTTPException):
+        # URLError and TimeoutError are OSErrors; HTTPException (bad status
+        # line, truncated body) is the one network failure urllib does not
+        # wrap, and a ValueError here is a URL urllib cannot even open.
+        return None, f"连不上 {_host(url)}"
+    try:
+        data = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:  # not JSON at all (JSONDecodeError is a ValueError)
+        return None, NOT_A_MODEL_LIST
     items = data.get("data") if isinstance(data, dict) else None
     if not isinstance(items, list):
-        return None
+        return None, NOT_A_MODEL_LIST
     ids = []
     for item in items:
         if isinstance(item, dict) and isinstance(item.get("id"), str):
             ids.append(item["id"])
         elif isinstance(item, str):
             ids.append(item)
-    return ids or None
+    return (ids, None) if ids else (None, EMPTY_MODEL_LIST)
 
 
-def fetch_models(base_url: str, api_key: str, timeout: float = 10.0) -> list[str] | None:
-    """GET ``{base_url}/models`` (Bearer auth) and return the model ids, or
-    None on failure.
+def _merge_default_headers(defaults: Any, auth: dict[str, str]) -> dict[str, str]:
+    """Profile ``default_headers`` *under* the computed *auth* headers.
 
-    Never raises: a listing is a convenience, and endpoints legitimately lack
-    ``/models`` or gate it behind different auth.
+    A gateway that needs extra headers on every request (a tenant id, a
+    router tag) refuses a listing that lacks them just like it refuses a
+    chat call, so the models request carries the same ones. HTTP names
+    are case-insensitive, so the merge compares lowercased keys: a profile
+    header colliding with ``Authorization`` / ``x-api-key`` /
+    ``anthropic-version`` (a stale key, a typo) loses to the credential
+    this module computed.
     """
-    url = base_url.rstrip("/") + "/models"
-    return _fetch_models_url(
-        url, {"Authorization": f"Bearer {api_key}"}, timeout)
+    if not isinstance(defaults, dict) or not defaults:
+        return auth
+    reserved = {name.lower() for name in auth}
+    merged = {
+        key: value for key, value in defaults.items()
+        if isinstance(key, str) and isinstance(value, str)
+        and key.lower() not in reserved
+    }
+    merged.update(auth)
+    return merged
 
 
 def models_request(endpoint: dict) -> tuple[str, dict[str, str]] | None:
@@ -487,7 +540,9 @@ def models_request(endpoint: dict) -> tuple[str, dict[str, str]] | None:
     (and takes a ``limit`` so the default 20-model page doesn't silently
     truncate the list); everything else keeps the OpenAI-style Bearer
     header. A missing/unknown provider degrades to Bearer; None when the
-    endpoint lacks ``base_url`` / ``api_key``.
+    endpoint lacks ``base_url`` / ``api_key``. ``default_headers`` (a
+    profile's extra request headers) ride along under the auth headers
+    (see :func:`_merge_default_headers`).
     """
     base_url = (endpoint.get("base_url") or "").rstrip("/")
     api_key = endpoint.get("api_key") or ""
@@ -497,6 +552,7 @@ def models_request(endpoint: dict) -> tuple[str, dict[str, str]] | None:
     headers = {"Authorization": f"Bearer {api_key}"}
     provider = endpoint.get("provider")
     if provider:
+        get_preset: Callable[[str], dict] | None
         try:
             from lithe.bundles.providers import get_preset
         except ImportError:  # kernel not importable in this environment
@@ -510,7 +566,56 @@ def models_request(endpoint: dict) -> tuple[str, dict[str, str]] | None:
                 url = f"{base_url}/models?limit=1000"
                 headers = {"x-api-key": api_key,
                            "anthropic-version": "2023-06-01"}
-    return url, headers
+    return url, _merge_default_headers(endpoint.get("default_headers"), headers)
+
+
+def list_models(endpoint: dict,
+                timeout: float = 10.0) -> tuple[list[str] | None, str | None]:
+    """GET ``{base_url}/models`` for *endpoint* with its protocol's own
+    auth (:func:`models_request`): ``(ids, None)``, or ``(None, reason)``.
+
+    *reason* names what actually went wrong, so a caller can show the
+    real diagnosis instead of a generic 「连不上」:
+
+    - ``连不上 {host}`` — network / timeout / OS error, or an URL urllib
+      cannot open: the endpoint was never reached;
+    - ``端点拒绝了该 key（HTTP 401|403）`` — it was reached, and refused
+      the credential;
+    - ``HTTP {code}`` — any other HTTP error;
+    - the redirect warning — a cross-origin redirect was refused
+      (:class:`_CredentialGuard`), so the key never left the origin;
+    - ``响应不是模型列表`` — HTTP 200 whose body has no ``data`` list;
+    - ``端点返回的模型列表为空`` — a well-formed but empty list.
+
+    Never raises: a listing is a convenience, and endpoints legitimately
+    lack ``/models`` or gate it behind different auth.
+    """
+    request = models_request(endpoint)
+    if request is None:
+        return None, MISSING_CREDENTIALS
+    url, headers = request
+    return _fetch_models_url(url, headers, timeout)
+
+
+def _ids_only(outcome: tuple[list[str] | None, str | None]) -> list[str] | None:
+    """``(ids, reason)`` → ``ids`` for the legacy wrappers, keeping their
+    one loud side effect: a refused redirect is printed to stderr, since
+    callers that only look at the ids would otherwise never learn why."""
+    ids, reason = outcome
+    if reason and REDIRECT_MARK in reason:
+        print(reason, file=sys.stderr)
+    return ids
+
+
+def fetch_models(base_url: str, api_key: str, timeout: float = 10.0) -> list[str] | None:
+    """GET ``{base_url}/models`` (Bearer auth) and return the model ids, or
+    None on failure.
+
+    Never raises: a listing is a convenience, and endpoints legitimately lack
+    ``/models`` or gate it behind different auth.
+    """
+    return _ids_only(list_models({"base_url": base_url, "api_key": api_key},
+                                 timeout))
 
 
 def fetch_models_for(endpoint: dict, timeout: float = 10.0) -> list[str] | None:
@@ -520,8 +625,4 @@ def fetch_models_for(endpoint: dict, timeout: float = 10.0) -> list[str] | None:
     convenience, and endpoints legitimately lack ``/models`` or gate it
     behind different auth — None on failure.
     """
-    request = models_request(endpoint)
-    if request is None:
-        return None
-    url, headers = request
-    return _fetch_models_url(url, headers, timeout)
+    return _ids_only(list_models(endpoint, timeout))

@@ -131,6 +131,34 @@ and `--max-tokens N` (cumulative); both show progress lines in the
 sidebar and adjust via `/set` (`off` clears). Sampling:
 `--temperature` / `--max-output-tokens` (flag > profile field).
 
+`lithe run -` reads the task from stdin instead of argv — for long,
+multi-line or generated prompts (`cat task.txt | lithe run -`,
+`git diff | lithe run -`). A TTY or an empty pipe refuses with exit code 2
+and the pipe syntax spelled out, rather than blocking the terminal or
+running an empty task (an upstream command that failed quietly).
+
+`--resume ID|标题` (or `-c` / `--continue` for the latest session) appends
+the task as one turn of a stored conversation — the earlier messages are
+replayed, so the follow-up keeps its context — and always prints the plain
+line-mode rendering, even on a TTY: it is the scripted continuation
+(`lithe run -c "接着上次的计划，列出下一步"`), not a chat. `--plain` (or
+`LITHE_PLAIN=1`) forces the same line mode for any `run` / `chat` — the
+escape hatch for editors' embedded terminals, slow SSH links, and anyone
+who does not want the full-screen UI for one invocation.
+
+`lithe run` exits with a code scripts can branch on — the same table for
+the line renderer, `--resume` and the full-screen one-shot:
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| 0 | `done` | the turn finished with a final answer |
+| 1 | `failed` / `empty_response` / anything unknown | the run errored, the model answered nothing, or no status arrived — never a silent success |
+| 2 | `cancelled` | stopped with Ctrl+C (the run's stop handle) |
+| 3 | `max_steps` | the tool-loop step budget ran out |
+| 4 | `budget_exceeded` | `--max-cost` / `--max-tokens` was crossed |
+
+Ctrl+C interrupting the process itself still exits 130.
+
 ### Full-screen interface
 
 On an interactive terminal, `lithe chat` and `lithe run TASK` open a
@@ -222,7 +250,8 @@ sticks.
 
 Text selection uses the terminal's native `Shift+drag` (hide the sidebar
 with F2 first if it grabs both panes). Pipes and CI keep the plain
-per-line output unchanged; the legacy prompt_toolkit full-screen was
+per-line output unchanged (`--plain` / `LITHE_PLAIN=1` keeps it on a TTY
+too); the legacy prompt_toolkit full-screen was
 removed — the Textual UI is the only full-screen front-end.
 
 ### Sessions
@@ -293,6 +322,25 @@ $ lithe run --shell "检查当前目录的项目状态"
 $ lithe chat --skills ~/my-skills --mcp @~/mcp.json
 ```
 
+### Workspace instructions
+
+A project can carry its own conventions the way peer coding agents do. When
+the workspace root holds `LITHE.md`, `AGENTS.md` or `CLAUDE.md` (first match,
+in that order), its text is injected into the system prompt — after the
+built-in rules, before the environment facts — and into every subagent's
+prompt, so the `coder` worker knows the project's conventions too. The file
+is read as data (64 KiB cap; a longer file is truncated with a note).
+`--instructions PATH` names another file (a missing one is a hard error),
+`--no-instructions` loads nothing.
+
+```bash
+$ cat > AGENTS.md <<'EOF'
+Run `pytest -q` and `ruff check .` before declaring a change done.
+Keep user-facing strings Chinese; docstrings explain why, not what.
+EOF
+$ lithe run "给 undo 的 --dry-run 补一个测试"
+```
+
 ### Undo a run
 
 The bundled file and todo tools register reverters, so undo works with zero
@@ -320,6 +368,27 @@ $ lithe log abc123def456         # messages + actions of one run
 $ lithe models                   # what the endpoint offers (cached)
 $ lithe doctor                   # config + capability status
 ```
+
+`runs`, `sessions`, `log` and `models` take `--json`: exactly one JSON
+document on stdout (indent 2, UTF-8), no colors, hint lines or `（…）`
+notes. `runs` prints a list of run dicts (`run_id`, `status`, `steps`,
+`cost`, `model`, `task`, `created_at`, `finished_at`, `conversation_id`,
+`error`, `duration_s` — the store's epoch-second stamps, duration their
+difference; newest last like the table), `sessions` the conversation
+summaries exactly as stored, `log` a
+`{"run": …, "messages": […], "actions": [{id, kind, target, status}]}`
+object, `models` the id list (still cached into the profile). Diagnostics
+go to stderr and the exit code stays nonzero, so `json.loads(stdout)`
+after a zero exit is always safe.
+
+`lithe models` authenticates the way the profile's provider expects — the
+same request `/models` makes in chat: `x-api-key` + `anthropic-version`
+for `messages` endpoints, Bearer otherwise, plus the profile's
+`default_headers` — and names the real failure instead of a generic
+"cannot connect": the host it could not reach (`连不上 host`),
+`端点拒绝了该 key（HTTP 401）` for a refused key, `HTTP 500`, or a 200
+that is not a model list. A failed fetch still prints the cached list
+and exits 1.
 
 ### Tools
 
@@ -358,6 +427,8 @@ keys, inline wizard validation, and persistent history.
 | `~/.lithe/runs/todos-<scope-hash>.json` | the agent's task list, isolated by user and resolved workspace |
 | `~/.lithe/skills` (or `--skills`) | the markdown skill library, when enabled |
 | `~/.lithe/history` | chat input history (prompt_toolkit `FileHistory`; `↑`/`↓` recall in the TUI, Ctrl+R search in the plain REPL) |
+| `~/.lithe/clipboard-*.txt` | last-resort copy targets (when neither a clipboard tool nor OSC 52 works); pruned after 7 days |
+| `~/.lithe/logs/lithe.log` | rotating diagnostic log (1 MiB × 3), written only when `LITHE_LOG=debug|info|warning|error` is set — ids, statuses and timings; never keys, prompts or answers |
 
 ## Design notes
 
@@ -373,6 +444,12 @@ keys, inline wizard validation, and persistent history.
   line, Markdown rendering, completion suggestions) and the shared
   `TuiState` event folding have direct unit tests.
 - `python -m lithe_cli` works alongside the `lithe` console script.
+- The package ships `py.typed` and is held to it: `mypy` runs in CI
+  (`check_untyped_defs`, `no_implicit_optional`), and the suite is gated
+  at 83 % line coverage (`pytest --cov-fail-under`). Dependencies get
+  weekly dependabot updates; `textual` is capped to its current major.
+- `SECURITY.md` says what handles secrets and how to report a problem;
+  `CONTRIBUTING.md` covers the dev setup, the checks and the release flow.
 
 ## License
 

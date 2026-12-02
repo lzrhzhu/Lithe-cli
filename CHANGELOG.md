@@ -1,6 +1,109 @@
 # Changelog
 
+## 0.4.0 (2026-12-02)
+
+The review round, carrying the credential round prepared as 0.3.3 (never
+tagged or uploaded — its notes stay below under their own heading). A code
+review of the CLI against its own README promises
+found a `lithe models` that spoke one protocol, a streaming render
+quadratic in the answer's length, a prompt locked to one language, no way
+to script a session turn, and a package that advertised `py.typed` without
+ever running a type checker. All offline-tested; the suite goes 263 → 345
+tests, line coverage sits at 86 % behind a gate at 83.
+
+- **fix: `lithe models` speaks the profile's protocol** (`main` /
+  `profiles`). The command went through `fetch_models`, which only knows
+  `Authorization: Bearer`, while the in-session `/models` was already
+  protocol-aware — so a `messages`-transport profile got a 401 that the
+  command reported as 「连不上」. Both now share
+  `profiles.list_models(endpoint) -> (ids, reason)`: `x-api-key` +
+  `anthropic-version` for messages providers, the profile's
+  `default_headers` merged under the auth headers (custom routers that
+  need their own), and the real failure named — a refused key (401/403),
+  an HTTP status, a refused cross-origin redirect, an unreachable host, a
+  body that is not a model list. The cached fallback and exit code 1 are
+  unchanged.
+- **`lithe run -` reads the task from stdin** — `cat task.txt | lithe run
+  -`. A TTY or blank stdin is a usage error (exit 2), read before the
+  endpoint check so `-` can never fall into the first-run wizard.
+- **`lithe run --resume ID|标题` / `-c` continues a stored conversation** —
+  one scripted turn of an existing session, always in line mode (a
+  scripted continuation must look and exit the same on a TTY as on a
+  pipe), rendering through the same `_line_renderer` the plain REPL uses.
+- **`--plain` (or `LITHE_PLAIN=1`) forces the line front-end on a
+  terminal** — the escape hatch for editors' embedded terminals, slow SSH
+  links and anyone who does not want a full-screen UI (0.8.6 removed
+  `--ui` / `LITHE_UI` without a replacement).
+- **`--json` for `runs` / `sessions` / `log` / `models`** — exactly one
+  machine-readable document on stdout (`ensure_ascii=False`,
+  `default=str`), colors forced off, diagnostics on stderr so a pipe stays
+  parseable.
+- **`lithe run` exit codes name the outcome** (`ui.exit_code_for`):
+  0 done · 1 failed / empty response · 2 cancelled · 3 max_steps ·
+  4 budget_exceeded (130 stays the keyboard interrupt); the one-shot TUI
+  driver uses the same table.
+- **workspace instruction files** (`agent`). The first of `LITHE.md` /
+  `AGENTS.md` / `CLAUDE.md` at the workspace root — or `--instructions
+  PATH` — is injected into the system prompt between the capability rules
+  and the environment facts, and into every subagent's prompt
+  (`subagent_prompt_builder`), so the `coder` worker knows the project's
+  conventions too. 64 KiB cap with a truncation note; an explicit path
+  that cannot be read fails loudly, an unreadable auto-discovered file is
+  skipped; `--no-instructions` disables.
+- **the answer language follows the user** (`SYSTEM_PROMPT_BASE`). The
+  prompt demanded 「最后用简洁中文汇报结果」 of every user; it now asks for a
+  concise answer in the user's own language.
+- **fix: streaming re-renders at most ~8 times a second** (`ttui.app`).
+  Every `assistant_delta` re-rendered the whole accumulated buffer through
+  Markdown — quadratic in the answer's length (a 14 KB answer in
+  4-character deltas = 3,538 full passes, measured at 6.6 s of CPU on the
+  UI thread). `_render_streaming` paints the first delta at once (a clear
+  re-opens the window, so that holds for every turn), then at most one
+  full pass per 100 ms, with the heartbeat flushing what waited; the
+  final text is unchanged.
+- **a diagnostics log** (`lithe.diag`, `LITHE_LOG=debug|info|warning|error`).
+  The CLI had no logging at all and `WorkbenchCore._emit` swallowed every
+  subscriber exception. `LITHE_LOG` turns on a rotating
+  `$LITHE_HOME/logs/lithe.log` (1 MiB × 3) carrying session and turn
+  lifecycle, profile/model switches (`safe_endpoint`), `/models` failures
+  and undo outcomes — ids, statuses and timings only; never keys, prompts
+  or answers. `_emit` now logs the exception it ignores.
+- **typed for real: mypy joins CI**. The package ships `py.typed` and the
+  `Typing :: Typed` classifier, but no type checker had ever run on it:
+  328 errors. Every mixin now declares the attributes it borrows (`cfg`,
+  `wb`, `state`, …; the Textual mixins check against `App` through a
+  TYPE_CHECKING-only base, so the MRO is untouched); real defects fixed:
+  `SessionManager.list` shadowed the builtin and turned three
+  `-> list[dict]` annotations into invalid types (now `list_sessions`),
+  `open_history` admits its `InMemoryHistory` fallback,
+  `PickerModal.action_toggle` silently overrode Textual's
+  `DOMNode.action_toggle` (now `action_toggle_row`), and the dead
+  `ImportError` fallbacks for `known_providers` were a list called as a
+  function. Zero `# type: ignore`. CI runs `mypy` with
+  `check_untyped_defs` over `lithe_cli` and `scripts`.
+- **coverage gate** — `pytest-cov` joins the dev extras and CI fails
+  below 83 % line coverage (the suite sits at 86 %).
+- **CI hardening** — `permissions: contents: read`, `timeout-minutes: 20`,
+  `cancel-in-progress` concurrency; weekly dependabot for pip and
+  actions; `textual>=1.0,<9` (Textual majors have broken this app
+  repeatedly — 0.3.0, 0.3.2 — an application pins its UI framework's
+  major).
+- **clipboard fallback files are pruned** (`clipboard`):
+  `clipboard-*.txt` under `$LITHE_HOME` accumulated forever; files older
+  than 7 days are removed after each write.
+- **hygiene** — one key-mask helper instead of three copies
+  (`profiles.masked_key`), `undo_safely` evaluates its clobber guard once
+  per action instead of three file reads, user-facing messages say
+  `lithe config` (the documented command) rather than `lithe-cli config`,
+  `main.py` types its `Config` instead of `Any`.
+- **`SECURITY.md` and `CONTRIBUTING.md`** — what handles secrets, what the
+  command classifier is not (a sandbox), how to report; the dev setup, the
+  checks and the release flow.
+
 ## 0.3.3 (2026-12-02)
+
+(never published — prepared and committed as 0.3.3, then released as part
+of 0.4.0; the notes stay here because they describe their own round.)
 
 The credential round: every request that carries the API key is redirect-
 guarded, the config temp file is private from its first byte, and the key
