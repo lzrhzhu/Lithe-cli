@@ -9,12 +9,17 @@ silently hitting some third-party URL. Resolution order is flag > env >
 interactive terminal a missing endpoint triggers the wizard instead of
 the refusal — see :mod:`lithe_cli.setup`.
 
-Capability flags (only the execution surfaces — shell and code — are off
-unless asked for; the analysis/ingress bundles below default to ON and
-turn off with their ``--no-*`` flag or in-session ``/set``):
+Capability flags (``--code`` is on only where bwrap really isolates it and
+``--shell`` is off unless asked for; the analysis/ingress bundles below
+default to ON and turn off with their ``--no-*`` flag or in-session
+``/set``):
 
-- ``--code``       sandboxed ``run_code`` / ``run_file`` tools (bwrap when
-                    available, passthrough otherwise); **off by default**;
+- ``--code``       ``run_code`` / ``run_file`` tools (bwrap when available,
+                    passthrough otherwise); **on by default where bwrap
+                    isolates the run, off where it would be a plain
+                    subprocess with the user's authority** (see
+                    :func:`code_default`); ``--code`` forces it on,
+                    ``--no-code`` off;
 - ``--shell``      native ``run_command`` (host permissions, not sandboxed,
                     not undoable); **off by default**;
 - ``--download``   ``download_file`` (SSRF-guarded network fetch); on by
@@ -83,8 +88,10 @@ class Config:
     # in-session profile switches re-resolve it). None = not explicit.
     document_format: str | None = None
     # Capability bundles: the analysis/ingress ones default ON (--no-* to
-    # disable); the execution surfaces (code/shell) default OFF — see the
-    # module docstring for the per-flag rationale.
+    # disable); shell defaults OFF, and code — a direct `Config()` — does
+    # too, while the CLI resolves it through code_default() (ON only where
+    # bwrap isolates it) — see the module docstring for the per-flag
+    # rationale.
     document: bool = True
     # Subagent delegation (kernel bundles.subagents): grants delegate /
     # delegate_parallel on the CLI's default roster. ON by default — the
@@ -172,6 +179,18 @@ def default_store_dir() -> Path:
 
 def default_skills_dir() -> Path:
     return lithe_home() / "skills"
+
+
+def code_default() -> bool:
+    """``run_code`` when nothing asked either way: ON only where bwrap would
+    isolate it. Elsewhere the runner is a plain subprocess with the user's
+    authority (``lithe.bundles.sandbox``), which stays opt-in — ``--code``
+    or ``/set code on`` — so a fresh install never hands the model
+    unsandboxed code execution over a workspace it was merely asked to read.
+    That is also the verification loop's price on such hosts: tests, lint
+    and type checks need an execution surface, so a coding session there
+    wants ``--code`` (or ``--shell``) by choice."""
+    return shutil.which("bwrap") is not None
 
 
 def load_mcp_spec(raw: str) -> list:
@@ -389,6 +408,10 @@ def load_config(args: Any) -> Config:
     # provider preset's default fills in inside build_llm (apply_preset
     # skips the None override), so in-session profile switches re-resolve.
     document_format = g("document_format", None) or saved.get("document_format")
+    # run_code: the flag decides when given (--code / --no-code); otherwise
+    # the host does (on only where bwrap isolates it).
+    code = g("code", None)
+    code = code_default() if code is None else bool(code)
     return Config(
         api_key=(flag_key or os.environ.get(ENV_API_KEY) or saved.get("api_key")),
         base_url=base_url,
@@ -425,7 +448,7 @@ def load_config(args: Any) -> Config:
         sleep_err=g("sleep_err", 1.0),
         download=g("download", True),
         verbose=g("verbose", False),
-        code=g("code", False),
+        code=code,
         shell=g("shell", False),
         skills_dir=skills_dir,
         mcp_spec=mcp_raw,

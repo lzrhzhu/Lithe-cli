@@ -121,6 +121,30 @@ def test_tools_command_with_code(tmp_path, capsys):
     assert "run_file" in out
 
 
+def test_code_default_follows_the_sandbox(tmp_path, monkeypatch, capsys):
+    """run_code is on by default only where bwrap isolates it: a plain
+    subprocess with the user's authority stays opt-in."""
+    from lithe_cli.cli_parser import build_parser
+    from lithe_cli.config import load_config
+    from lithe_cli.main import main
+
+    monkeypatch.setenv("LITHE_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr("lithe_cli.config.code_default", lambda: True)
+    tools = ["tools", "--workspace", str(tmp_path), "--store", str(tmp_path / "s")]
+    assert main(tools) == 0
+    assert "run_code" in capsys.readouterr().out
+    assert main([*tools, "--no-code"]) == 0
+    assert "run_code" not in capsys.readouterr().out
+    # the parser's tri-state: no flag asks the host, a flag decides
+    args = build_parser().parse_args(["tools"])
+    assert load_config(args).code is True
+    assert load_config(build_parser().parse_args(["tools", "--no-code"])).code is False
+
+    monkeypatch.setattr("lithe_cli.config.code_default", lambda: False)
+    assert load_config(args).code is False
+    assert load_config(build_parser().parse_args(["tools", "--code"])).code is True
+
+
 def test_tools_command_with_skills(tmp_path, capsys):
     skills = tmp_path / "skills"
     skills.mkdir()
@@ -362,6 +386,32 @@ def test_system_prompt_mentions_capabilities(tmp_path):
     with_shell = build_system_prompt(Config(shell=True))
     assert "run_code" in with_code and "run_code" not in base
     assert "run_command" in with_shell and "run_command" not in base
+
+
+def test_system_prompt_asks_for_verification_with_the_enabled_tools():
+    from lithe_cli.agent import build_system_prompt
+    from lithe_cli.config import Config
+
+    def verify_line(prompt):
+        return next(line for line in prompt.splitlines() if "改动代码后" in line)
+
+    assert "改动代码后" not in build_system_prompt(Config())
+    assert "用 run_code 运行" in verify_line(build_system_prompt(Config(code=True)))
+    assert "用 run_command 运行" in verify_line(build_system_prompt(Config(shell=True)))
+    both = verify_line(build_system_prompt(Config(code=True, shell=True)))
+    assert "用 run_command / run_code 运行" in both
+
+
+def test_system_prompt_carries_the_coding_discipline():
+    """The coding rules live in the base prompt — every turn, whatever the
+    capability flags: understand before editing, the smallest change, no
+    invented APIs."""
+    from lithe_cli.agent import SYSTEM_PROMPT_BASE, build_system_prompt
+    from lithe_cli.config import Config
+
+    prompt = build_system_prompt(Config())
+    for rule in ("先弄清现有实现", "最小改动", "不要臆造不存在的库"):
+        assert rule in SYSTEM_PROMPT_BASE and rule in prompt
 
 
 def test_ui_degrades_without_color():

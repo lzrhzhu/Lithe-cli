@@ -371,7 +371,9 @@ def _cmd_doctor() -> int:
         sandbox_line = ui.s("bwrap（隔离执行）", GREEN)
     else:
         sandbox_line = ui.s("passthrough（未找到 bwrap，无隔离）", RED)
-    print(ui.kv("sandbox", sandbox_line + "；--code 启用 run_code"))
+    print(ui.kv("sandbox", sandbox_line + (
+        "；run_code 已启用（--no-code 关闭）" if cfg.code
+        else "；--code 启用 run_code")))
     command_line = "已启用（run_command 可执行主机命令）" if cfg.shell else "未启用（--shell 显式授权）"
     print(ui.kv("shell", command_line))
     caps = []

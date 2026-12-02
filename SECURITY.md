@@ -37,7 +37,9 @@ execution guards. The trust boundaries, and what sits on each:
   host user's authority, is **not sandboxed** and is **not undoable**.
   Enable it only on a host and workspace you trust. `run_code` (`--code`)
   runs under bubblewrap where `bwrap` is installed and **unsandboxed**
-  otherwise (`lithe doctor` shows which backend is in effect).
+  otherwise (`lithe doctor` shows which backend is in effect) — which is
+  why it is on by default only under bwrap: where it would run unsandboxed
+  it stays opt-in, and `--no-code` turns it off anywhere.
 - **Workspace and downloads.** Workspace path sandboxing (every tool path
   resolves strictly inside the workspace) and the default deny set (`.env`,
   `.ssh`, `*.pem`, ...) come from the kernel (`lithe>=0.2.2` is the floor

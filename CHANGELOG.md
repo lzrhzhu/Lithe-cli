@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.4.3 (2026-12-02)
+
+Paired with lithe 0.2.3 (the dependency floor stays `lithe>=0.2.2`: the
+CLI's own changes below run on either, and a floor naming a kernel that is
+not on the index yet makes `pip install lithe-cli` unresolvable — the
+kernel ships first). What an Anthropic profile gains through that kernel:
+`max_tokens` and `context_window` filled in per model family (a 300-line
+`write_file` no longer cuts off at the 4096 floor; the token-calibrated
+mid-run trim switches on), a trim-and-retry when the gateway rejects the
+request for exceeding the context window, a 1-hour prompt-cache TTL on the
+tools+system prefix with per-gateway memory of what a relay rejects,
+`reasoning_effort` working on the newest Claude models (adaptive thinking
+where a manual budget is a 400; a non-default `temperature` dropped and
+remembered where the model rejects it), every tool result bounded once on
+entering the context so replay never rewrites it, reasoning items
+persisted for replay, bounded listings, and `edit_file` undoing
+`read_file`'s line-number prefix on a copied `old_text`.
+
+- **context: a turn replays what the previous turn sent** (`workbench.turns`).
+  History replay bounded every stored tool result at the kernel's 8000-char
+  default, while the live loop had sent up to 20000 (a `read_file`) or
+  32000 (a `run_command`), so the first sizeable file read of a session was
+  rewritten on replay — and a rewritten block ends the prompt-cache prefix:
+  every later user message re-paid the whole history at full input price
+  (Anthropic serves a cached prefix at 0.1×). The replay bound is now
+  40000, at or above every bounded bundled tool's ceiling. Kernel 0.2.3
+  closes the residual this left (an unbounded tool still differing on
+  replay) by bounding every tool result once, when it enters the context;
+  this literal stays because the dependency floor still carries the old
+  8000 default.
+- **the prompt carries the coding discipline** (`agent`). Two rules in the
+  base prompt, every turn, whatever the capability flags: understand the
+  existing implementation, its callers and the repository's own ways before
+  writing, make the smallest change the task needs, and never invent a
+  library, function or parameter — search or read to confirm instead. The
+  base prompt is the cached prefix; it reads the same on every call.
+- **`run_code` is on by default where bwrap isolates it, and the prompt asks
+  for verification** (`config` / `agent`). `--code` is a tri-state now
+  (`--code` / `--no-code`; the default is `code_default()` — on only when
+  `bwrap` is on the host, because without it the runner is a plain
+  subprocess with the user's authority, which stays opt-in). With either
+  execution surface on, the system prompt tells the model to run the tests,
+  lint or type checks that touch its change and to say so when it could
+  not: an edit the model never ran is the coding loop's most common error.
+  `doctor` reports the effective state.
+
 ## 0.4.2 (2026-12-02)
 
 (Renumbered from the retired 0.4.0 — its filename had previously been

@@ -54,9 +54,10 @@ def build_parser() -> argparse.ArgumentParser:
                  "default (--no-download disables)",
         )
         sp.add_argument(
-            "--code", action="store_true",
-            help="grant run_code/run_file (sandboxed Python; "
-            "bwrap when available, passthrough otherwise); off by default",
+            "--code", action=argparse.BooleanOptionalAction, default=None,
+            help="grant run_code/run_file (sandboxed Python; bwrap when "
+                 "available, passthrough otherwise); default: on where bwrap "
+                 "isolates it, off otherwise (--no-code / --code to force)",
         )
         sp.add_argument(
             "--shell", action="store_true",

@@ -5,7 +5,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from lithe_cli.config import Config
+
+
+@pytest.fixture(autouse=True)
+def _code_default_off(monkeypatch):
+    """``run_code``'s default follows the host (on only under bwrap); the
+    suite must not read the test machine for it. The policy's own tests
+    re-patch ``code_default`` after this fixture."""
+    monkeypatch.setattr("lithe_cli.config.code_default", lambda: False)
 
 
 def _tc(name: str, args: dict, cid: str) -> dict:

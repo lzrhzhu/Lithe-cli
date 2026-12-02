@@ -296,13 +296,13 @@ kernel maps it per protocol (`reasoning_effort` on chat-completions,
 
 ### Extra capabilities
 
-The kernel ships these as bundles. Default policy: only the execution
-surfaces are off until asked for — the analysis/ingress bundles are on
-out of the box:
+The kernel ships these as bundles. Default policy: `--shell` is off until
+asked for, `--code` is on only where bubblewrap isolates it, and the
+analysis/ingress bundles are on out of the box:
 
 | Flag | Tools granted | Notes |
 | --- | --- | --- |
-| `--code` | `run_code` / `run_file` | Python under bubblewrap when installed (passthrough otherwise); `doctor` shows which; **off by default** |
+| `--code` / `--no-code` | `run_code` / `run_file` | Python under bubblewrap when installed (passthrough otherwise); `doctor` shows which; **on by default under bwrap, off where it would run unsandboxed** (the verification loop needs it: pass `--code` on such hosts) |
 | `--shell` | `run_command` | Native bash/sh on Linux and macOS, PowerShell/cmd on Windows; runs with the current user's host permissions, is not sandboxed, and cannot be undone; **off by default** |
 | `--skills DIR` | `load_skill` | markdown skill library; defaults to `$LITHE_HOME/skills` when it exists, `--skills ""` disables |
 | `--download` / `--no-download` | `download_file` | SSRF-guarded, size-capped network fetch; **on by default** |

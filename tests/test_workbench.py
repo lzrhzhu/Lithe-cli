@@ -70,6 +70,46 @@ def test_cross_process_resume_replays_history(tmp_path):
     assert wb2.sessions.summary(cid)["n_runs"] == 2
 
 
+def test_turn_replay_sends_what_the_live_loop_sent(tmp_path):
+    """A tool result rewritten on replay (the kernel's 8000-char default did
+    that to every sizeable file read) ends the prompt-cache prefix at that
+    block, so each new user message re-paid the whole history at full price."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "big.py").write_text(
+        "\n".join(f"def f{i}(): pass" for i in range(1500)), encoding="utf-8")
+    seen: list[list[dict]] = []
+
+    class Recorder:
+        def __init__(self, responses):
+            self.it = iter(responses)
+
+        async def complete(self, client, **kw):
+            seen.append([dict(m) for m in (kw.get("messages") or [])])
+            r = next(self.it)
+            return {"content": r.get("content", ""), "tool_calls": r.get("tool_calls", []),
+                    "usage": {}}
+
+    def wb_with(responses):
+        return Workbench(Config(store_dir=tmp_path / "store", workspace_dir=ws,
+                                transport=Recorder(responses)))
+
+    wb = wb_with([{"tool_calls": [_tc("read_file", {"path": "big.py"}, "r1")]},
+                  {"content": "读完了"}])
+    wb.open()
+    cid = wb.current["id"]
+    asyncio.run(wb.run_turn("读 big.py"))
+    sent = next(m for m in seen[1] if m.get("role") == "tool")
+    assert 8000 < len(sent["content"]) < 21_000  # read_file's cap, cut at a line
+    assert "已截断" in sent["content"]
+
+    wb2 = wb_with([{"content": "第二轮回答"}])
+    wb2.open(resume=str(cid))
+    asyncio.run(wb2.run_turn("继续"))
+    replayed = next(m for m in seen[2] if m.get("role") == "tool")
+    assert replayed == sent
+
+
 def test_new_resume_rename_delete_dispatch(tmp_path):
     wb = _wb(tmp_path, [])
     wb.open()

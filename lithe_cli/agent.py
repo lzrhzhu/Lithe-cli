@@ -12,9 +12,11 @@ Everything here maps lithe's host contract onto CLI defaults:
   from ``--document-format`` > profile ``document_format`` > provider
   preset) and ``--download`` (SSRF-guarded network fetch) are ON by
   default (``--no-vision`` / ``--no-document`` / ``--no-download`` or
-  in-session ``/set`` disable); the execution surfaces stay opt-in —
-  ``--code`` (sandboxed Python) and ``--shell`` (native host commands)
-  are off until asked for. ``--skills`` (markdown skill library),
+  in-session ``/set`` disable); the execution surfaces — ``--code``
+  (Python under bwrap where installed; on by default only there, since
+  without bwrap it is an unsandboxed subprocess) and ``--shell`` (native
+  host commands, off until asked for) — let the agent run tests, lint and
+  type checks after an edit; ``--skills`` (markdown skill library),
   ``--mcp`` (external MCP servers) and ``--subagents`` (kernel
   delegation on the CLI's default roster, on by default) complete the
   roster;
@@ -81,6 +83,9 @@ SYSTEM_PROMPT_BASE = (
     "修改已有文件时优先用 edit_file 或 apply_patch 做局部修改，"
     "仅在新建文件或确需整体重写时使用 write_file。\n"
     "工具调用失败时，先读返回的错误信息，修正参数后重试，不要原样重发。\n"
+    "写代码前先弄清现有实现、调用方和仓库既有的做法，沿用其风格与既有的工具函数，"
+    "只做任务需要的最小改动，不顺手重构无关代码；"
+    "不要臆造不存在的库、函数或参数——不确定就先 search_files 或 read_file 确认。\n"
     "只有用户明确要求计划/跟踪，或任务确有多个需要追踪的独立阶段时才调用 update_todos；"
     "普通问答、解释、单步操作和小改动不创建待办。已有清单仅在用户继续相关工作时更新，无关请求保持不变；"
     "更新前读取并保留相关的现有任务，条数按实际步骤确定，不使用固定数量。\n"
@@ -285,6 +290,15 @@ def build_system_prompt(cfg: Config) -> str:
         extras.append("可以用 delegate 把独立子任务委派给子代理（可用名单见工具说明：检索/编码/操作），"
                       "互不依赖的子任务用 delegate_parallel 并行委派；"
                       "子代理与本对话共享预算，汇报时合并它们的结果。")
+    if cfg.code or cfg.shell:
+        # The verification loop is the point of an execution surface on a
+        # coding turn: without it the model ships edits it never ran.
+        verify_with = " / ".join(
+            name for name, on in (("run_command", cfg.shell), ("run_code", cfg.code))
+            if on)
+        extras.append(f"改动代码后，用 {verify_with} 运行与改动直接相关的测试、lint 或类型检查，"
+                      "按输出修正后再汇报；确实无法运行时，"
+                      "在汇报里明确说明改动未经执行验证。")
     parts = [SYSTEM_PROMPT_BASE + "\n" + "\n".join(extras)]
     block = instructions_block(cfg)
     if block is not None:

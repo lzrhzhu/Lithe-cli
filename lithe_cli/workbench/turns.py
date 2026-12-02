@@ -20,6 +20,17 @@ if TYPE_CHECKING:
     from ..sessions import SessionManager
     from .core import Approver
 
+# Replay bound for stored tool results. It must be at least as large as the
+# biggest result the live loop sends, or the replayed turn differs from what
+# the previous turn sent — and the first differing block ends the
+# prompt-cache prefix, so every later user message re-pays the whole
+# history at full input price. Since kernel 0.2.3 the runtime itself bounds
+# every tool result at DEFAULT_TOOL_RESULT_CAP (40000) when it enters the
+# conversation, which this equals; the literal stays because the CLI's
+# dependency floor (0.2.2) still carries the kernel's old 8000 default,
+# which rewrote nearly every file read of a coding session on replay.
+_REPLAY_TOOL_RESULT_CAP = 40_000
+
 
 class TurnMixin:
     # Provided by the class the Workbench combines this mixin with
@@ -68,7 +79,8 @@ class TurnMixin:
         log.info("轮次开始 session=%s task_chars=%s", cid, len(task))
         try:
             rows = self.history_rows(cid)
-            history = replay_messages(rows) if rows else None
+            history = (replay_messages(rows, tool_result_cap=_REPLAY_TOOL_RESULT_CAP)
+                       if rows else None)
             rid, done, _ = await execute(
                 self.cfg,
                 task,
