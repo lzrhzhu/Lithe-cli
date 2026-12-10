@@ -60,6 +60,7 @@ ENV_HOME = "LITHE_HOME"
 ENV_MCP = "LITHE_MCP"
 ENV_PROFILE = "LITHE_PROFILE"
 ENV_PROVIDER = "LITHE_PROVIDER"
+ENV_TRANSPORT = "LITHE_TRANSPORT"
 # Not endpoint config, but read next to it because both decide how a run
 # starts: `1` forces the line-mode front-end on a TTY too (the `--plain`
 # flag's env form), for launchers that cannot add flags.
@@ -154,17 +155,29 @@ class Config:
     # Keys fixed by flag/env this invocation: in-session profile switching
     # must not clobber them (CI pinning LITHE_MODEL stays pinned).
     pinned_keys: frozenset = frozenset()
-    # Wire protocol ("chat" | "responses") or a custom LLMTransport instance.
-    # Not exposed as a flag: the injection point for offline tests.
-    transport: Any = "chat"
-    # Reasoning intensity (None = send nothing; "off" normalizes to None at
-    # load). Passed verbatim to the kernel's reasoning_effort — which values
-    # the current model accepts is the endpoint's call.
+    # Wire frontend: "chat" / "responses" / "messages", a vendor frontend's
+    # name, or a custom LLMTransport instance (the injection point for
+    # offline tests). A name is the host's explicit choice over the provider
+    # preset's (--transport > LITHE_TRANSPORT > the profile field) — for an
+    # endpoint that speaks another protocol than its preset assumes. None,
+    # the default, leaves the choice to the preset, else to the kernel.
+    transport: Any = None
+    # Reasoning intensity, passed to the kernel's reasoning_effort — which
+    # values the current model accepts is the endpoint's call. None sends
+    # nothing. "off" is the user not asking the model to think: said in the
+    # model's own spelling where its platform entry knows one (see
+    # agent.build_llm), and otherwise nothing is sent.
     reasoning_effort: str | None = None
 
     @property
+    def custom_transport(self) -> bool:
+        """A transport *instance* stands in for the wire: no profile switch
+        replaces it, and no endpoint is needed under it."""
+        return self.transport is not None and not isinstance(self.transport, str)
+
+    @property
     def has_endpoint(self) -> bool:
-        if not isinstance(self.transport, str):
+        if self.custom_transport:
             return True  # scripted/custom transport needs no endpoint
         return bool(self.api_key and self.base_url and self.model)
 
@@ -236,7 +249,7 @@ def load_saved_endpoint() -> dict:
     from .profiles import ProfileStore
 
     endpoint = ProfileStore().endpoint()
-    keys = (*_ENDPOINT_KEYS, "provider", "document_format")
+    keys = (*_ENDPOINT_KEYS, "provider", "transport", "document_format")
     return {k: endpoint[k] for k in keys if endpoint.get(k)}
 
 
@@ -370,6 +383,7 @@ def load_config(args: Any) -> Config:
             # invocation: in-session profile switching must not swap it out
             # from under a CI-pinned dialect.
             ("provider", g("provider", None), ENV_PROVIDER),
+            ("transport", g("transport", None), ENV_TRANSPORT),
         )
         if flag or os.environ.get(env)
     )
@@ -399,11 +413,32 @@ def load_config(args: Any) -> Config:
                 f"provider {provider!r} 的 preset 未提供 base_url；"
                 f"请在档案中手写 base_url。"
             )
-    # Reasoning effort: flag > saved profile field; "off" normalizes to None
-    # (send nothing). An in-session /reasoning overrides both.
+    # Wire frontend (--transport flag > LITHE_TRANSPORT > profile field):
+    # None leaves it to the provider preset, else to the kernel's default.
+    # A name the kernel does not know is a typo: die loudly as an unknown
+    # --provider does, naming every frontend there is.
+    transport = (g("transport", None) or os.environ.get(ENV_TRANSPORT)
+                 or saved.get("transport"))
+    if transport is not None:
+        transport = str(transport).strip()
+        if not transport:
+            transport = None
+        else:
+            from lithe.transports import make_transport
+
+            try:
+                make_transport(transport)
+            except ValueError as exc:
+                # make_transport's message already lists the accepted names.
+                raise SystemExit(
+                    f"{exc}。请修正 --transport / LITHE_TRANSPORT，"
+                    f"或档案里的 transport 字段。"
+                ) from exc
+    # Reasoning effort: flag > saved profile field. "off" is kept as the
+    # level it is — not asking the model to think — and build_llm says it in
+    # the model's own spelling, or sends nothing. An in-session /reasoning
+    # overrides both.
     effort = g("reasoning_effort", None) or saved.get("reasoning_effort")
-    if effort is not None and effort.strip().lower() == "off":
-        effort = None
     # Document dialect for analyze_document: flag > profile field. The
     # provider preset's default fills in inside build_llm (apply_preset
     # skips the None override), so in-session profile switches re-resolve.
@@ -418,6 +453,7 @@ def load_config(args: Any) -> Config:
         model=(g("model", None) or os.environ.get(ENV_MODEL) or saved.get("model")),
         profile=active,
         provider=provider,
+        transport=transport,
         document_format=(document_format.strip()
                          if isinstance(document_format, str)
                          and document_format.strip() else None),

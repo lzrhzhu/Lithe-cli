@@ -43,21 +43,22 @@ class EndpointMixin:
         display-only inference from matching a preset's base_url — shown,
         never written back (an inference is not truth).
         """
-        provider, transport = endpoint.get("provider"), None
+        provider, transport = endpoint.get("provider"), endpoint.get("transport")
         try:
             from lithe.bundles.providers import PRESETS, get_preset
         except ImportError:
             return ""
         if provider:
             try:
-                transport = get_preset(provider).get("transport")
+                transport = transport or get_preset(provider).get("transport")
             except ValueError:
                 return f"{provider}（未知 preset）"
         else:
             for name, preset in PRESETS.items():
                 if preset.get("base_url") and \
                         preset["base_url"] == endpoint.get("base_url"):
-                    provider, transport = name, preset.get("transport")
+                    provider = name
+                    transport = transport or preset.get("transport")
                     break
         if not provider:
             return ""

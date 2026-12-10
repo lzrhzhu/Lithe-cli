@@ -117,10 +117,12 @@ class SettingMixin:
                 result.say("err", f"用法：/reasoning 级别（{known}；当前 "
                                   f"{current or 'off'}）")
                 return result
-            # "off" clears the knob (nothing sent); other tokens pass
-            # through verbatim — which values the model accepts is the
+            # "off" is kept as the level it is — the user is not asking the
+            # model to think; build_llm says it in the model's own spelling
+            # where its platform knows one, else sends nothing. Other tokens
+            # pass through verbatim — which values the model accepts is the
             # endpoint's call (400 diagnostics catch mistakes).
-            new = None if token.lower() == "off" else token
+            new = "off" if token.lower() == "off" else token
         else:
             token = value.strip().lower()
             if not value.strip():

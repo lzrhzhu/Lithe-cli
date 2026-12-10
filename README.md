@@ -52,6 +52,22 @@ model, the preset knows the endpoint shape. `--provider` /
 display it; an unknown name fails loudly with the available presets
 (openai / anthropic / zai / deepseek / openrouter / qwen / moonshot).
 
+A profile may also set `"transport"`: the wire frontend over the preset's
+(`chat` / `responses` / `messages`, or a vendor frontend's name). It is for
+an endpoint that speaks another protocol than its preset assumes — a relay
+offering only chat-completions in front of a platform whose preset routes
+its models to several:
+
+```json
+"my-relay": {"provider": "anthropic", "transport": "chat",
+             "base_url": "https://relay.example/v1", "api_key": "…",
+             "model": "…"}
+```
+
+`--transport` / `LITHE_TRANSPORT` override the profile field (flag > env >
+profile); unset leaves the preset's choice, and an unknown name fails
+loudly with the accepted ones.
+
 ```bash
 lithe config                 # provider-first wizard (edits a named profile)
 lithe config --list          # profiles, key masked
@@ -292,7 +308,11 @@ next turn will see.
 kernel maps it per protocol (`reasoning_effort` on chat-completions,
 `reasoning.effort` on Responses) and combines it with
 `extra_body["reasoning"]` siblings such as OpenRouter's
-`max_tokens`/`exclude`. The sidebar shows the active level when set.
+`max_tokens`/`exclude`. The sidebar shows the active level when set. `off`
+means *don't ask the model to think*: on a model whose platform entry
+knows how to say that (a kernel with per-model preset entries) it is sent
+in that spelling, so it does turn thinking off on a model that thinks by
+default; on any other model nothing is sent.
 
 ### Extra capabilities
 

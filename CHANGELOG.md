@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+Runs on a kernel with per-model preset entries and on the older ones alike
+(the dependency floor stays `lithe>=0.2.2`); what only the new kernel
+brings is marked below.
+
+- **`/reasoning off` asks the model not to think** (`workbench.settings`,
+  `profiles`, `agent`). `off` used to clear the knob — nothing sent — so a
+  model that thinks by default went on thinking. It is a level now, kept in
+  the config and saved to the profile as `"off"`: `build_llm` hands it to
+  the kernel where the model's platform entry has a row for it, and the
+  kernel lays that row on (with the new kernel, OpenCode Go's
+  `deepseek-v4.1-flash` is turned off with `thinking: {"type": "disabled"}`
+  and no `reasoning_effort`); for any other model, and on an older kernel,
+  nothing is sent, as before. The sidebar still shows no level for it.
+- **a profile may name its wire frontend** (`config`, `profiles`, `agent`,
+  `cli_parser`, `workbench`). A `"transport"` field — `chat` / `responses`
+  / `messages` or a vendor frontend's name — over the provider preset's,
+  for an endpoint that speaks another protocol than its preset assumes: a
+  relay offering only chat-completions in front of a platform whose preset
+  routes its models to several. `--transport` / `LITHE_TRANSPORT` override
+  the field (flag > env > profile, and pinned against in-session profile
+  switching); unset leaves the preset's choice; an unknown name fails
+  loudly, naming every frontend there is; `config --show` displays it, and
+  the endpoint listing's dialect label follows it. `Config.transport`
+  defaults to `None` ("not chosen") rather than `"chat"`, a value nothing
+  but the CLI's own `build_llm` read; a transport *instance* (the offline
+  tests') is still passed through as it is and is never replaced by a
+  profile switch.
+
 ## 0.4.3 (2026-12-02)
 
 Paired with lithe 0.2.3 (the dependency floor stays `lithe>=0.2.2`: the

@@ -41,6 +41,12 @@ def build_parser() -> argparse.ArgumentParser:
                  "values — pair with --base-url for a custom router",
         )
         sp.add_argument(
+            "--transport",
+            help="wire frontend (chat/responses/messages or a vendor name; "
+                 "env LITHE_TRANSPORT): over the provider preset's — e.g. "
+                 "chat for a relay that speaks only chat-completions",
+        )
+        sp.add_argument(
             "--profile",
             help="endpoint profile name (env LITHE_PROFILE; default: active "
             "profile from lithe config --list)",

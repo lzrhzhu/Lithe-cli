@@ -307,6 +307,33 @@ def build_system_prompt(cfg: Config) -> str:
     return "\n".join(parts)
 
 
+def _effort_for(cfg: Config) -> str | None:
+    """The reasoning effort to ask the model for.
+
+    ``off`` is a word of this CLI's own: the user is not asking the model
+    to think. A model whose platform entry knows how to say that is asked in
+    its own spelling — the kernel's preset lays that row on — and any other
+    model is simply not asked: nothing is sent, as before.
+    """
+    effort = cfg.reasoning_effort
+    if effort is None or effort.strip().lower() != "off":
+        return effort
+    if cfg.provider and cfg.model:
+        import lithe.bundles.providers as providers
+
+        # a kernel from before model entries has no such function: then no
+        # row is there to lay on
+        levels = getattr(providers, "effort_levels", None)
+        if levels is None:
+            return None
+        try:
+            if "off" in levels(cfg.provider, cfg.model):
+                return "off"
+        except ValueError:  # an unknown provider: apply_preset says so, with the list
+            return None
+    return None
+
+
 def build_llm(cfg: Config) -> LLMConfig:
     """LLMConfig from the CLI config; a vendor preset (``provider``) acts as
     defaults under the user's explicit values: transport / extra_body /
@@ -323,7 +350,7 @@ def build_llm(cfg: Config) -> LLMConfig:
         "sleep_err": cfg.sleep_err,
         "stream": cfg.stream,
         "context_window": cfg.context_window,
-        "reasoning_effort": cfg.reasoning_effort,
+        "reasoning_effort": _effort_for(cfg),
         # Explicit dialect (flag/profile) overrides the preset default;
         # apply_preset skips the None override so the preset fills in.
         "document_format": cfg.document_format,
@@ -336,10 +363,11 @@ def build_llm(cfg: Config) -> LLMConfig:
         "default_headers": cfg.default_headers,
         "pricing": cfg.pricing,
     }
-    # The CLI's transport field defaults to "chat" and is only overridden by
-    # offline tests (custom transports); the default must not clobber a
-    # preset that knows better (e.g. a future "responses" preset).
-    if cfg.transport != "chat":
+    # A frontend the host named — a profile's ``transport`` field, the flag,
+    # the env — wins over the preset's; None leaves the preset's (the
+    # kernel's default without a preset), and a custom transport instance
+    # goes to the kernel as it is.
+    if cfg.transport is not None:
         overrides["transport"] = cfg.transport
     if cfg.provider:
         from lithe.bundles.providers import apply_preset

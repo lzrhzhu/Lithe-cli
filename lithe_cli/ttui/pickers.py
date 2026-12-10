@@ -141,7 +141,7 @@ class PickerMixin(_Base):
             items = []
             for level in REASONING_LEVELS:
                 active = level == current
-                label = {"off": "关闭（不发送该字段）"}.get(level, level)
+                label = {"off": "关闭思考"}.get(level, level)
                 items.append((
                     {"level": level},
                     f"{'[green]●[/] ' if active else ' '}{label}",

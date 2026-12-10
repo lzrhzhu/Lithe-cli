@@ -131,8 +131,8 @@ class WorkbenchCore:
     def _apply_endpoint(self, endpoint: dict) -> None:
         """Adopt a stored profile's fields onto ``cfg`` (endpoint truth).
 
-        The pinnable endpoint keys (api_key / base_url / model / provider)
-        respect ``pinned_keys``; everything else the profile carries
+        The pinnable endpoint keys (api_key / base_url / model / provider /
+        transport) respect ``pinned_keys``; everything else the profile carries
         (dialect knobs, extra_body, pricing, ...) is copied verbatim and
         reset to None when the profile doesn't set it — switching profiles
         means switching truths, not layering one vendor's fields over
@@ -165,6 +165,10 @@ class WorkbenchCore:
             self.cfg.model = endpoint["model"]
         if "provider" not in pinned:
             self.cfg.provider = endpoint.get("provider")
+        # A transport *instance* is the host's own stand-in for the wire: a
+        # profile's named frontend never replaces it.
+        if "transport" not in pinned and not self.cfg.custom_transport:
+            self.cfg.transport = endpoint.get("transport")
         self.cfg.document_format = endpoint.get("document_format")
         self.cfg.reasoning_effort = endpoint.get("reasoning_effort")
         self.cfg.context_window = endpoint.get("context_window")

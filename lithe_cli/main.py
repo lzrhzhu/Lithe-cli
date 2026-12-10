@@ -488,6 +488,8 @@ def _cmd_config(args: Any) -> int:
             print(ui.kv("profile", str(store.active_name() or "—")))
             if saved.get("provider"):
                 print(ui.kv("provider", saved["provider"]))
+            if saved.get("transport"):
+                print(ui.kv("transport", saved["transport"]))
             if saved.get("document_format"):
                 print(ui.kv("document_format", saved["document_format"]))
             ep = store.endpoint()  # full dict: sampling/vendor/pricing fields

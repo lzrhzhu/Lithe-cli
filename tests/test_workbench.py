@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 
 from lithe_cli.config import Config
 from lithe_cli.workbench import Workbench
@@ -567,7 +568,7 @@ def test_reasoning_set_off_and_verbatim(tmp_path):
     assert r.messages[0][0] == "ok" and "下一轮生效" in r.messages[0][1]
 
     r = wb.dispatch("/reasoning off")
-    assert wb.cfg.reasoning_effort is None
+    assert wb.cfg.reasoning_effort == "off", "off 是一个档位：不要求模型思考"
     assert "off" in r.messages[0][1]
 
     # 不在档位里的值原样透传（个别模型的 none 等）
@@ -589,9 +590,9 @@ def test_reasoning_save_persists_to_profile(tmp_path, monkeypatch):
     wb.dispatch("/reasoning high --save")
     assert wb.profiles.endpoint("zai")["reasoning_effort"] == "high"
 
-    # off + --save 清除档案字段
+    # off + --save 存为档案的默认档位：它是一个档位，不是"清除"
     wb.dispatch("/reasoning off --save")
-    assert "reasoning_effort" not in wb.profiles.endpoint("zai")
+    assert wb.profiles.endpoint("zai")["reasoning_effort"] == "off"
 
 
 # --- F7 端点表单：save_profile / change_profile_provider --------------------------
@@ -721,6 +722,60 @@ def test_reasoning_effort_reaches_llm_config(tmp_path):
     assert llm.reasoning_effort == "high"
     wb.dispatch("/reasoning off")
     assert build_llm(wb.cfg).reasoning_effort is None
+
+
+def test_reasoning_off_follows_the_model_and_its_platform(tmp_path):
+    """/reasoning off 是"不要求模型思考"，不再是"清除"：模型在它的平台上有 off 的
+    写法时按写法发，    没有时照旧什么都不发。"""
+    import lithe.bundles.providers as providers
+
+    from lithe_cli.agent import build_llm
+
+    levels = getattr(providers, "effort_levels", None)
+    if levels is None or "off" not in levels("opencode_go", "deepseek-v4.1-flash"):
+        pytest.skip("needs a kernel with per-model preset entries")
+    wb = _wb(tmp_path, [])
+    wb.cfg.provider, wb.cfg.model = "opencode_go", "deepseek-v4.1-flash"
+    wb.dispatch("/reasoning off")
+    llm = build_llm(wb.cfg)
+    assert llm.reasoning_effort is None
+    assert llm.extra_body == {"thinking": {"type": "disabled"}}
+    wb.cfg.model = "claude-haiku-5-5"
+    llm = build_llm(wb.cfg)
+    assert llm.reasoning_effort is None
+    assert llm.extra_body == {"thinking": {"type": "disabled"}}
+    wb.cfg.model = "glm-5.4"
+    llm = build_llm(wb.cfg)
+    assert llm.reasoning_effort is None and llm.extra_body is None
+
+
+def test_profile_switch_adopts_transport_but_never_replaces_an_instance(
+    tmp_path, monkeypatch,
+):
+    """切档案时 transport 随档案走，被 flag/env 钉住的不动；宿主注入的传输层实例
+    从不被档案的字段替换。"""
+    wb = _wb_home(tmp_path, monkeypatch)
+    scripted = wb.cfg.transport
+    wb.profiles.upsert("relay", "https://relay.example/v1", "sk", "claude-sonnet-4",
+                       provider="anthropic", transport="chat")
+    wb.set_profile("relay")
+    assert wb.cfg.provider == "anthropic" and wb.cfg.transport is scripted
+    assert wb._endpoint_dialect(wb.profiles.endpoint("relay")) == "anthropic · chat"
+
+    wb.cfg.transport = None
+    wb._apply_endpoint(wb.profiles.endpoint("relay"))
+    assert wb.cfg.transport == "chat"
+    wb.profiles.upsert("plain", "https://p.example/v1", "sk", "m")
+    wb._apply_endpoint(wb.profiles.endpoint("plain"))
+    assert wb.cfg.transport is None
+
+    wb.cfg.transport, wb.cfg.pinned_keys = "messages", frozenset({"transport"})
+    wb._apply_endpoint(wb.profiles.endpoint("relay"))
+    assert wb.cfg.transport == "messages", "钉住的 transport 不随档案切换"
+    wb.cfg.pinned_keys = frozenset()
+    wb.cfg.transport = scripted
+    wb._apply_endpoint(wb.profiles.endpoint("relay"))
+    assert wb.cfg.transport is scripted
 
 
 def test_set_listing_includes_reasoning_hint(tmp_path):

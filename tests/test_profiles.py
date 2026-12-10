@@ -432,11 +432,118 @@ def test_reasoning_effort_profile_roundtrip(tmp_path, monkeypatch):
     cfg = load_config(_PresetArgs())
     assert cfg.reasoning_effort == "high", "档案字段经 load_config 进入 cfg"
 
-    # "off" 归一化为不发（None），并存回时清除字段
+    # "off" 是一个档位（不要求模型思考）：存回时保留，重载后仍是 off
     store.set_reasoning_effort("zai", "off")
     cfg = load_config(_PresetArgs())
-    assert cfg.reasoning_effort is None
+    assert cfg.reasoning_effort == "off"
+    assert store.endpoint("zai")["reasoning_effort"] == "off"
+    # None 才清除档案字段
+    store.set_reasoning_effort("zai", None)
     assert "reasoning_effort" not in store.endpoint("zai")
+    assert load_config(_PresetArgs()).reasoning_effort is None
+
+
+def _clean_env(monkeypatch):
+    for var in ("LITHE_API_KEY", "LITHE_BASE_URL", "LITHE_MODEL",
+                "LITHE_PROFILE", "LITHE_PROVIDER", "LITHE_TRANSPORT"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def _has_model_entries() -> bool:
+    """Whether the kernel installed here carries per-model preset entries."""
+    import lithe.bundles.providers as providers
+
+    levels = getattr(providers, "effort_levels", None)
+    return levels is not None and "off" in levels("opencode_go", "deepseek-v4.1-flash")
+
+
+# --- transport：宿主点名的前端，盖过 provider 预设的 ----------------------------
+
+
+def test_transport_field_wins_over_the_preset_s(tmp_path, monkeypatch):
+    """档案的 transport 字段是宿主的显式选择：只讲 chat 的中转站前面挂着一个
+    多协议平台（预设把它路由到 Messages）时，请求按 chat 发。"""
+    from lithe_cli.agent import build_llm
+    from lithe_cli.config import load_config, load_saved_endpoint
+
+    monkeypatch.setenv("LITHE_HOME", str(tmp_path))
+    _clean_env(monkeypatch)
+    ProfileStore().upsert("relay", "https://relay.example/v1", "sk-r",
+                          "claude-sonnet-4", provider="anthropic", transport="chat")
+    cfg = load_config(_PresetArgs())
+    assert cfg.transport == "chat"
+    assert "transport" not in cfg.pinned_keys, "档案字段不是钉住的"
+    llm = build_llm(cfg)
+    assert llm.transport == "chat" and llm.base_url == "https://relay.example/v1"
+    assert load_saved_endpoint()["transport"] == "chat"
+
+
+def test_transport_order_flag_env_profile_and_default(tmp_path, monkeypatch):
+    from lithe_cli.agent import build_llm
+    from lithe_cli.config import ENV_TRANSPORT, load_config
+
+    monkeypatch.setenv("LITHE_HOME", str(tmp_path))
+    _clean_env(monkeypatch)
+    store = ProfileStore()
+    store.upsert("a", "", "sk", "m", provider="anthropic")
+    # unset: the preset's frontend, and the kernel's default without a preset
+    assert load_config(_PresetArgs()).transport is None
+    assert build_llm(load_config(_PresetArgs())).transport == "messages"
+    store.upsert("b", "https://b.example/v1", "sk", "m")
+    store.set_active("b")
+    assert build_llm(load_config(_PresetArgs())).transport == "chat"
+
+    store.upsert("c", "", "sk", "m", provider="anthropic", transport="responses")
+    store.set_active("c")
+    monkeypatch.setenv(ENV_TRANSPORT, "messages")
+    cfg = load_config(_PresetArgs())
+    assert cfg.transport == "messages", "env > 档案字段"
+    assert cfg.pinned_keys >= {"transport"}
+    args = _PresetArgs()
+    args.transport = "chat"
+    assert load_config(args).transport == "chat", "flag > env"
+
+
+def test_unknown_transport_fails_loudly(tmp_path, monkeypatch):
+    from lithe_cli.config import load_config
+
+    monkeypatch.setenv("LITHE_HOME", str(tmp_path))
+    _clean_env(monkeypatch)
+    ProfileStore().upsert("a", "", "sk", "m", provider="zai", transport="grpc")
+    with pytest.raises(SystemExit, match="transport"):
+        load_config(_PresetArgs())
+
+
+def test_reasoning_off_is_said_in_the_model_s_own_spelling(tmp_path, monkeypatch):
+    """`off` = 不要求模型思考。平台条目知道怎么说的模型按它的写法关（Go 上 deepseek-v4.1-flash
+    和 claude-haiku-5-5 是 thinking.type，不带 reasoning_effort）；关不了的模型（glm-5.4）
+    没有 off 这一档，照旧不发送该字段。"""
+    from lithe_cli.agent import build_llm
+    from lithe_cli.config import load_config
+
+    if not _has_model_entries():
+        pytest.skip("needs a kernel with per-model preset entries")
+    monkeypatch.setenv("LITHE_HOME", str(tmp_path))
+    _clean_env(monkeypatch)
+    store = ProfileStore()
+    store.upsert("go", "", "sk", "deepseek-v4.1-flash", provider="opencode_go")
+    store.set_reasoning_effort("go", "off")
+    llm = build_llm(load_config(_PresetArgs()))
+    assert llm.reasoning_effort is None
+    assert llm.extra_body == {"thinking": {"type": "disabled"}}
+
+    store.upsert("haiku", "", "sk", "claude-haiku-5-5", provider="opencode_go")
+    store.set_active("haiku")
+    store.set_reasoning_effort("haiku", "off")
+    llm = build_llm(load_config(_PresetArgs()))
+    assert llm.reasoning_effort is None
+    assert llm.extra_body == {"thinking": {"type": "disabled"}}
+
+    store.upsert("glm", "", "sk", "glm-5.4", provider="opencode_go")
+    store.set_active("glm")
+    store.set_reasoning_effort("glm", "off")
+    llm = build_llm(load_config(_PresetArgs()))
+    assert llm.reasoning_effort is None and llm.extra_body is None
 
 
 # --- document_format 分层（provider 束缚格式，base_url 自填） ------------------

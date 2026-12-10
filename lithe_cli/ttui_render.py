@@ -91,7 +91,7 @@ def sidebar_sections(state: TuiState) -> list[dict]:
         lines.append(f"[dim]{state.dialect} · F7 端点[/]")
     else:
         lines.append("[dim]F7 端点管理[/]")
-    if state.reasoning_effort:
+    if state.reasoning_effort and state.reasoning_effort.lower() != "off":
         lines.append(f"[dim]推理 {state.reasoning_effort} · F6 切换[/]")
     sampling = []
     if state.temperature is not None:
@@ -239,7 +239,7 @@ def prompt_info_text(state: TuiState) -> str:
     label = f"{state.model} · {state.profile}" if state.profile \
         else state.model
     out = f"[dim]{escape(label)}[/]"
-    if state.reasoning_effort:
+    if state.reasoning_effort and state.reasoning_effort.lower() != "off":
         out += f"[dim] · 推理 {escape(state.reasoning_effort)}[/]"
     return out
 

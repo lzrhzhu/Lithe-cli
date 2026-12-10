@@ -23,6 +23,9 @@ left unset — an explicit ``base_url`` always wins, so a self-built router
 speaking the OpenRouter format keeps its own URL. ``document_format``
 overrides the preset's document-block dialect for ``analyze_document``
 (see lithe.bundles.documents).
+``transport`` names the wire frontend over the preset's — ``chat`` for a
+relay that speaks only chat-completions in front of a platform whose
+preset serves several — and is left out for the preset's own choice.
 
 ``favorites`` are qualified model refs (``profile:model``) shown as the
 "常用" section by the model pickers — the quick-switch lane across
@@ -119,6 +122,9 @@ def _clean_endpoint(data: dict) -> dict:
     provider = data.get("provider")
     if isinstance(provider, str) and provider.strip():
         out["provider"] = provider.strip()
+    transport = data.get("transport")
+    if isinstance(transport, str) and transport.strip():
+        out["transport"] = transport.strip()
     effort = data.get("reasoning_effort")
     if isinstance(effort, str) and effort.strip():
         out["reasoning_effort"] = effort.strip()
@@ -307,6 +313,7 @@ class ProfileStore:
         context_window: int | None = None,
         provider: str | None = None,
         document_format: str | None = None,
+        transport: str | None = None,
     ) -> Path:
         if not valid_name(name):
             raise SystemExit(
@@ -332,6 +339,8 @@ class ProfileStore:
             endpoint["provider"] = provider.strip()
         if document_format and document_format.strip():
             endpoint["document_format"] = document_format.strip()
+        if transport and transport.strip():
+            endpoint["transport"] = transport.strip()
         # a cached model list is only meaningful for the same endpoint
         if endpoint.get("cached_models") \
                 and data["profiles"].get(name, {}).get("base_url") \
@@ -386,12 +395,18 @@ class ProfileStore:
         return True
 
     def set_reasoning_effort(self, name: str, effort: str | None) -> bool:
-        """Set (or clear, with None/"off") a profile's reasoning effort."""
+        """Set a profile's reasoning effort; ``None`` clears it.
+
+        ``off`` is stored as the level it is — not asking the model to
+        think — rather than cleared, so a profile saved with it keeps
+        meaning that after a reload, on a model whose platform knows how
+        to say it.
+        """
         data = self.load()
         if name not in data["profiles"]:
             return False
         endpoint = data["profiles"][name]
-        if effort is None or effort.strip().lower() == "off":
+        if effort is None:
             endpoint.pop("reasoning_effort", None)
         else:
             endpoint["reasoning_effort"] = effort.strip()
