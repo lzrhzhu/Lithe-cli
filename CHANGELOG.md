@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.4 (2026-12-13)
 
 Paired with lithe 0.4.1 — the kernel whose every model request carries its
 own name and which serves Kimi Code's subscription endpoint — and verified
