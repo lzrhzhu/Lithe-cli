@@ -783,6 +783,7 @@ async def execute(
     conversation_id: int | None = None,
     inbox=None,
     approver: Callable[[str], Awaitable[bool]] | None = None,
+    session_id: str | None = None,
 ) -> tuple[str, dict, Any]:
     """Run one task end-to-end; returns (run_id, done_event, host).
 
@@ -794,13 +795,21 @@ async def execute(
     stored session (kernel host already consumes ctx.extra). ``inbox`` is
     the steering channel: a queue of user texts the kernel drains at step
     boundaries and injects as user messages (see AgentRuntime.run).
+    ``session_id`` is the conversation's wire session id, the value the
+    kernel's fallback (this run's id) would hide: it goes on the context
+    as ``extra["session_id"]``, where ``AgentHost.run`` picks it up for
+    every model call of the run, subagents and perception calls included
+    (see ``WorkbenchCore.wire_session_id``).
     """
     reg = build_registry(cfg, approver, conversation_id=conversation_id)
     host = build_host(cfg, reg)
     if cfg.subagents:
         register_subagents(cfg, host, reg, on_event=on_event)
     rid = run_id or uuid.uuid4().hex[:12]
-    extra = {"conversation_id": conversation_id} if conversation_id is not None else {}
+    extra: dict[str, Any] = ({"conversation_id": conversation_id}
+                             if conversation_id is not None else {})
+    if session_id:
+        extra["session_id"] = session_id
     ctx = AgentContext(run_id=rid, user_id=cfg.user_id, extra=extra)
     manager = None
     if cfg.mcp_servers:

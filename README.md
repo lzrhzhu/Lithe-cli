@@ -21,8 +21,9 @@ There is no default endpoint — the CLI refuses to run rather than silently
 hitting some third-party URL. The easiest way in is the wizard: on the
 first `lithe chat` / `lithe run` (or any time, via `lithe config`) an
 interactive terminal walks a **provider-first interview** — profile name,
-provider type (Tab-completed: openai / anthropic / zai / deepseek /
-openrouter / qwen / moonshot, or `none` for a hand-written endpoint),
+provider type (Tab-completed: every preset the installed kernel registers,
+or `none` for a hand-written endpoint; once chosen, the wizard prints the
+preset's notes — where its key comes from, what it was checked against),
 base_url (defaults to the preset's official URL — override it to point a
 provider's format at your own router), API key, model — and saves them
 to `$LITHE_HOME/config.json` (mode 0600 — it holds the key). An optional
@@ -50,7 +51,9 @@ and contributes `LLMConfig` defaults (transport, `extra_body`,
 model, the preset knows the endpoint shape. `--provider` /
 `LITHE_PROVIDER` override the profile field; `config --list` / `--show`
 display it; an unknown name fails loudly with the available presets
-(openai / anthropic / zai / deepseek / openrouter / qwen / moonshot).
+(with lithe 0.4.1: anthropic / openai / zai / deepseek / openrouter / qwen /
+moonshot / opencode_go / dashscope_beijing / moonshot_cn / kimi_code_cn —
+the last four are vendor endpoints on a wire frontend of their own).
 
 A profile may also set `"transport"`: the wire frontend over the preset's
 (`chat` / `responses` / `messages`, or a vendor frontend's name). It is for
@@ -284,7 +287,13 @@ lithe sessions --delete 12     # soft delete (runs stay: log/undo work)
 ```
 
 A session remembers its last profile and model and restores them on
-resume (unless `--model`/env pinned). Inside chat, the same operations
+resume (unless `--model`/env pinned). It also carries one random wire
+session id, handed to the kernel on every turn as the conversation's
+`session_id`: an endpoint that keys its prompt cache by it (OpenCode Go)
+then serves the history later turns replay from the cache, instead of
+billing it in full again on each one. The id is random — not the session's
+number — and survives a restart; a one-shot `lithe run` has no session and
+goes with the run's id. Inside chat, the same operations
 are slash commands: `/sessions`, `/resume 12`, `/new [标题]`,
 `/rename 标题`, `/model glm-4.5 [--save]`, `/profile zhipu`,
 `/models`, `/undo`, `/tools`, `/sidebar`, `/help`, `/exit`.
@@ -401,10 +410,12 @@ object, `models` the id list (still cached into the profile). Diagnostics
 go to stderr and the exit code stays nonzero, so `json.loads(stdout)`
 after a zero exit is always safe.
 
-`lithe models` authenticates the way the profile's provider expects — the
-same request `/models` makes in chat: `x-api-key` + `anthropic-version`
-for `messages` endpoints, Bearer otherwise, plus the profile's
-`default_headers` — and names the real failure instead of a generic
+`lithe models` is asked the way the profile's model calls go. The address is
+the profile's, else its preset's official one; the auth is the wire
+frontend's — the profile's `transport`, else the preset's: `x-api-key` +
+`anthropic-version` for `messages`, Bearer otherwise, plus the profile's
+`default_headers` and the CLI's own `User-Agent: lithe-cli/<version>` unless
+one of them names the request — and a failure is named instead of a generic
 "cannot connect": the host it could not reach (`连不上 host`),
 `端点拒绝了该 key（HTTP 401）` for a refused key, `HTTP 500`, or a 200
 that is not a model list. A failed fetch still prints the cached list

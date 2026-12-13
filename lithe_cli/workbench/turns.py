@@ -45,6 +45,7 @@ class TurnMixin:
     _emit: Callable[[int | None, dict], None]
     _cid: Callable[..., int | None]
     new_session: Callable[..., dict]
+    wire_session_id: Callable[[dict], str]
 
     # -- turns ------------------------------------------------------------------
 
@@ -86,6 +87,7 @@ class TurnMixin:
                 task,
                 history=history,
                 conversation_id=cid,
+                session_id=self.wire_session_id(conv),
                 on_event=lambda ev: self._emit(cid, ev),
                 stop=stop,
                 inbox=inbox,

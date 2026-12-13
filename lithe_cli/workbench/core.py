@@ -2,6 +2,7 @@
 lifecycle (open / switch / rename / delete) the frontends drive."""
 from __future__ import annotations
 
+import uuid
 from collections.abc import Awaitable, Callable
 
 from lithe.bundles import JsonlRunStore
@@ -82,6 +83,7 @@ class WorkbenchCore:
             "workspace": str(self.cfg.workspace_dir.resolve()),
             "profile": self.cfg.profile,
             "model": self.cfg.model,
+            "session_id": uuid.uuid4().hex,
         }
 
     def new_session(self, title: str | None = None) -> dict:
@@ -89,6 +91,32 @@ class WorkbenchCore:
         log.info("新建会话 id=%s title_chars=%s",
                  self.current["id"], _title_chars(self.current))
         return self.current
+
+    def wire_session_id(self, conv: dict) -> str:
+        """The session's wire session id: one random value for its life.
+
+        Every turn is a run of its own, and the kernel's fallback session
+        identifier is the run's id — so without this each turn reached an
+        endpoint as a new conversation. OpenCode Go keys its prompt cache
+        by that identifier: the history every later turn replays was paid
+        for in full again and again. The value goes to the kernel on
+        ``AgentContext.extra["session_id"]`` (see
+        :func:`lithe_cli.agent.execute`) and stays in the session's meta,
+        so it survives restarts; subagents and the perception calls of a
+        turn share it. Random, not the session's number: a third-party
+        endpoint has no need to learn it. A session from before this
+        existed gets its value on its first turn since.
+        """
+        meta = conv.get("meta")
+        if not isinstance(meta, dict):
+            meta = {}
+            conv["meta"] = meta
+        session_id = meta.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            session_id = uuid.uuid4().hex
+            meta["session_id"] = session_id
+            self.sessions.set_meta(conv["id"], {"session_id": session_id})
+        return session_id
 
     def open(
         self,

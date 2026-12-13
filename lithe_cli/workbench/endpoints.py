@@ -209,8 +209,8 @@ class EndpointMixin:
             for i, level in enumerate(REASONING_LEVELS, 1):
                 mark = "●" if level == current else " "
                 result.say("dim", f" {mark} {i}. {level}")
-            result.say("dim", "（/reasoning 级别 或 /reasoning 序号；off 表示不发送"
-                              "该字段；--save 存为档案默认）")
+            result.say("dim", "（/reasoning 级别 或 /reasoning 序号；off 是不要求思考；"
+                              "--save 存为档案默认）")
             result.overlay = "reasoning"
             return result
         if arg.isdigit():
@@ -416,12 +416,20 @@ class EndpointMixin:
                 result.say("ok", f"{name}：{preview}{more}")
             return result
         base_url, api_key = self.cfg.base_url, self.cfg.api_key
-        provider = self.cfg.provider
         if not (base_url and api_key):
             result.say("err", "当前没有可用的 base_url/api_key")
             return result
-        endpoint = {"base_url": base_url, "api_key": api_key,
-                    "provider": provider}
+        # what the model calls will carry: the frontend in use (a profile's
+        # or a flag's name — an injected transport instance is not one) and
+        # the profile's extra headers, so the listing is asked the way they
+        # are
+        endpoint = {
+            "base_url": base_url, "api_key": api_key,
+            "provider": self.cfg.provider,
+            "transport": (self.cfg.transport
+                          if isinstance(self.cfg.transport, str) else None),
+            "default_headers": self.cfg.default_headers,
+        }
         models = await asyncio.to_thread(self._fetch_models, endpoint)
         if not models:
             log.warning("拉取模型列表失败 profile=%s host=%s 原因=%s",

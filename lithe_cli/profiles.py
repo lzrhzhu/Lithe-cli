@@ -547,41 +547,104 @@ def _merge_default_headers(defaults: Any, auth: dict[str, str]) -> dict[str, str
     return merged
 
 
+def user_agent() -> str:
+    """This CLI's name on the wire: ``lithe-cli/<version>``."""
+    from . import __version__
+
+    return f"lithe-cli/{__version__}"
+
+
+def _known_frontend(name: str) -> bool:
+    """Whether the kernel has a wire frontend called *name*."""
+    try:
+        from lithe.transports import make_transport
+    except ImportError:  # kernel not importable in this environment
+        return False
+    try:
+        make_transport(name)
+    except ValueError:
+        return False
+    return True
+
+
+def provider_preset(provider: Any) -> dict:
+    """The kernel's preset for *provider* (config keys only): {} for none,
+    an unknown name, or no importable kernel."""
+    if not provider:
+        return {}
+    try:
+        from lithe.bundles.providers import get_preset
+    except ImportError:  # kernel not importable in this environment
+        return {}
+    try:
+        return get_preset(provider)
+    except ValueError:
+        return {}
+
+
+def effective_transport(endpoint: dict, preset: dict | None = None) -> str | None:
+    """The wire frontend *endpoint*'s model calls go through, or None.
+
+    The profile's own ``transport`` where the kernel knows that name —
+    the host's explicit choice over the preset's — else the transport of
+    its provider preset (*preset*, or looked up from ``provider``); a
+    missing or unknown provider, and a name the kernel does not know (a
+    hand-edited file), say nothing.
+    """
+    transport = endpoint.get("transport")
+    if isinstance(transport, str) and transport.strip() \
+            and _known_frontend(transport.strip()):
+        return transport.strip()
+    if preset is None:
+        preset = provider_preset(endpoint.get("provider"))
+    chosen = preset.get("transport")
+    return chosen if isinstance(chosen, str) else None
+
+
+def _named(headers: dict[str, str]) -> dict[str, str]:
+    """*headers* with this CLI's ``User-Agent`` where nothing else names
+    the request — the rule the kernel holds its own model requests to
+    (``lithe.wire.name_request``). A ``User-Agent`` already there, a
+    profile's ``default_headers`` in any spelling of the name, is left as
+    it is."""
+    if not any(str(name).lower() == "user-agent" for name in headers):
+        headers["User-Agent"] = user_agent()
+    return headers
+
+
 def models_request(endpoint: dict) -> tuple[str, dict[str, str]] | None:
     """Protocol-aware ``(url, headers)`` for a GET ``{base_url}/models``.
 
-    The endpoint's provider preset names its transport: a ``messages``
-    endpoint authenticates with ``x-api-key`` + ``anthropic-version``
-    (and takes a ``limit`` so the default 20-model page doesn't silently
-    truncate the list); everything else keeps the OpenAI-style Bearer
-    header. A missing/unknown provider degrades to Bearer; None when the
-    endpoint lacks ``base_url`` / ``api_key``. ``default_headers`` (a
-    profile's extra request headers) ride along under the auth headers
-    (see :func:`_merge_default_headers`).
+    The address is the profile's, else its provider preset's official one
+    (a preset-only profile stores none, the way ``load_config`` fills it
+    for the model calls). The listing is authenticated the way those model
+    calls will be, which is the frontend's own (:func:`effective_transport`):
+    the ``messages`` protocol authenticates with ``x-api-key`` +
+    ``anthropic-version`` (and takes a ``limit`` so the default 20-model
+    page doesn't silently truncate the list); everything else keeps the
+    OpenAI-style Bearer header — every vendor frontend the kernel
+    registers documents Bearer on its model paths, whichever protocol it
+    routes a model through. ``default_headers`` (a profile's extra request
+    headers) ride along under the auth headers (see
+    :func:`_merge_default_headers`), and the request carries this CLI's
+    ``User-Agent`` unless one of them names it (:func:`_named`). None when
+    neither the profile nor a preset gives an address, or the key is
+    missing.
     """
-    base_url = (endpoint.get("base_url") or "").rstrip("/")
+    preset = provider_preset(endpoint.get("provider"))
+    base_url = (endpoint.get("base_url") or preset.get("base_url") or "")
+    base_url = str(base_url).rstrip("/")
     api_key = endpoint.get("api_key") or ""
     if not (base_url and api_key):
         return None
     url = f"{base_url}/models"
     headers = {"Authorization": f"Bearer {api_key}"}
-    provider = endpoint.get("provider")
-    if provider:
-        get_preset: Callable[[str], dict] | None
-        try:
-            from lithe.bundles.providers import get_preset
-        except ImportError:  # kernel not importable in this environment
-            get_preset = None
-        if get_preset is not None:
-            try:
-                preset = get_preset(provider)
-            except ValueError:
-                preset = None
-            if preset and preset.get("transport") == "messages":
-                url = f"{base_url}/models?limit=1000"
-                headers = {"x-api-key": api_key,
-                           "anthropic-version": "2023-06-01"}
-    return url, _merge_default_headers(endpoint.get("default_headers"), headers)
+    if effective_transport(endpoint, preset) == "messages":
+        url = f"{base_url}/models?limit=1000"
+        headers = {"x-api-key": api_key,
+                   "anthropic-version": "2023-06-01"}
+    return url, _named(_merge_default_headers(
+        endpoint.get("default_headers"), headers))
 
 
 def list_models(endpoint: dict,

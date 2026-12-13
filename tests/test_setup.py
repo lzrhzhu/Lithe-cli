@@ -72,6 +72,23 @@ def test_wizard_preset_fills_official_base_url(tmp_path, monkeypatch):
     assert ep["base_url"] == "https://api.anthropic.com/v1"
 
 
+def test_wizard_shows_the_preset_s_notes(tmp_path, monkeypatch, capsys):
+    """选了 provider 之后，终端上要有这个预设自己的说明（密钥从哪来、在哪个端点上核对过）
+    ：向导一直在打印它，但拿的是剥掉 notes 的 get_preset，从 0.1.12 起就没打出来过。"""
+    from lithe.bundles.providers import PRESETS
+
+    monkeypatch.setattr(setup.ui, "_width", 400)  # the notes fit on one line
+    assert setup._preset("none") == {} and setup._preset("nope") == {}
+    assert setup._preset("zai")["notes"] == PRESETS["zai"]["notes"]
+
+    _run_wizard(
+        tmp_path, monkeypatch,
+        asks=["z", "", "sk", "glm-4.6"],
+        chooses=["zai"])
+    out = capsys.readouterr().out
+    assert f"  · {PRESETS['zai']['notes']}" in out
+
+
 def test_wizard_none_clears_existing_provider(tmp_path, monkeypatch):
     monkeypatch.setenv("LITHE_HOME", str(tmp_path))
     store = ProfileStore()

@@ -399,6 +399,104 @@ def test_models_request_protocol_aware():
     assert models_request({"base_url": "", "api_key": ""}) is None
 
 
+def test_models_request_follows_the_frontend_the_model_calls_take():
+    """取模型列表按实际发模型调用的那个前端认证：档案点名的 transport 盖过预设的——只讲
+    chat 的中转站前面挂着 anthropic 预设时用 Bearer，不再发 x-api-key；反过来，zai 预设
+    的端点被点名走 messages 时按 messages 认证。内核不认识的名字（手改的文件）不算数，
+    预设的说了算。"""
+    from lithe_cli.profiles import effective_transport, models_request
+
+    relay = {"base_url": "https://relay.example/v1", "api_key": "sk-r",
+             "provider": "anthropic"}
+    assert effective_transport(relay) == "messages"
+    assert effective_transport({**relay, "transport": "chat"}) == "chat"
+    assert effective_transport({**relay, "transport": "grpc"}) == "messages"
+    assert effective_transport({**relay, "provider": "nope"}) is None
+    assert effective_transport({"transport": "responses"}) == "responses"
+
+    url, headers = models_request({**relay, "transport": "chat"})
+    assert url.endswith("/models") and "?" not in url
+    assert headers["Authorization"] == "Bearer sk-r"
+    assert "x-api-key" not in headers
+
+    url, headers = models_request({"base_url": "https://z.example/api",
+                                   "api_key": "sk", "provider": "zai",
+                                   "transport": "messages"})
+    assert url.endswith("/models?limit=1000")
+    assert headers["x-api-key"] == "sk"
+    assert "Authorization" not in headers
+
+    url, headers = models_request({**relay, "transport": "grpc"})
+    assert url.endswith("/models?limit=1000")
+    assert headers["x-api-key"] == "sk-r"
+
+
+def test_models_request_is_bearer_for_every_vendor_frontend():
+    """厂商前端认证统一为 Bearer，预设自带前端的也按预设的前端算：OpenCode Go 上走
+    Messages 的模型也一样——认证是网关的规矩，不是协议的。"""
+    from lithe.bundles.providers import PRESETS
+    from lithe_cli.profiles import models_request
+
+    try:
+        from lithe.transports.vendors import frontend_names
+    except ImportError:  # a kernel from before vendor frontends
+        pytest.skip("needs a kernel with vendor frontends")
+    names = frontend_names()
+    assert names
+    for name in names:
+        _, headers = models_request({"base_url": "https://gw.example/v1",
+                                     "api_key": "k", "transport": name})
+        assert headers["Authorization"] == "Bearer k", name
+        assert "x-api-key" not in headers, name
+    with_frontend = [name for name, preset in PRESETS.items()
+                     if preset.get("transport") in names]
+    assert with_frontend
+    for name in with_frontend:
+        _, headers = models_request({"base_url": "https://gw.example/v1",
+                                     "api_key": "k", "provider": name})
+        assert headers["Authorization"] == "Bearer k", name
+
+
+def test_models_request_fills_a_preset_only_profile_s_address():
+    """只写 provider、不写 base_url 的档案：地址按预设的官方地址补，和模型调用走的一样
+    （/models all 拿的是档案的原样，以前没有地址就直接算失败）；预设也没有地址、provider
+    未知或没有 key 时照旧是 None。"""
+    from lithe.bundles.providers import get_preset
+    from lithe_cli.profiles import models_request
+
+    url, headers = models_request({"api_key": "sk", "provider": "zai"})
+    official = get_preset("zai")["base_url"].rstrip("/")
+    assert url == f"{official}/models"
+    assert headers["Authorization"] == "Bearer sk"
+    url, headers = models_request({"api_key": "sk", "provider": "anthropic"})
+    assert url == f'{get_preset("anthropic")["base_url"].rstrip("/")}/models?limit=1000'
+    assert headers["x-api-key"] == "sk"
+
+    assert models_request({"api_key": "sk", "provider": "nope"}) is None
+    assert models_request({"api_key": "sk"}) is None
+    assert models_request({"provider": "zai"}) is None
+
+
+def test_models_request_names_the_cli_unless_the_profile_does():
+    """列表请求带 CLI 自己的 User-Agent（lithe-cli/<版本>），和内核给模型请求加名字是
+    同一条规矩：档案的 default_headers 里已经有（任何拼法）就照档案的，且只有一个。"""
+    from lithe_cli import __version__
+    from lithe_cli.profiles import models_request, user_agent
+
+    assert user_agent() == f"lithe-cli/{__version__}"
+    plain = {"base_url": "https://x/api", "api_key": "k"}
+    for endpoint in (plain, {**plain, "provider": "anthropic"}):
+        _, headers = models_request(endpoint)
+        assert headers["User-Agent"] == f"lithe-cli/{__version__}"
+        assert sum(k.lower() == "user-agent" for k in headers) == 1
+
+    for spelled in ("User-Agent", "user-agent", "USER-AGENT"):
+        _, headers = models_request({**plain, "default_headers": {
+            spelled: "my-gateway-tool/1"}})
+        assert headers[spelled] == "my-gateway-tool/1"
+        assert sum(k.lower() == "user-agent" for k in headers) == 1
+
+
 def test_provider_flag_beats_env_and_profile(tmp_path, monkeypatch):
     from lithe_cli.config import ENV_PROVIDER, load_config
 

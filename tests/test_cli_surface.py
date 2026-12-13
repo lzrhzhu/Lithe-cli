@@ -266,14 +266,15 @@ def test_models_subcommand_merges_profile_default_headers(tmp_path, monkeypatch,
 
 
 def test_models_request_merges_default_headers_under_the_auth_headers():
-    from lithe_cli.profiles import models_request
+    from lithe_cli.profiles import models_request, user_agent
 
+    name = {"User-Agent": user_agent()}
     # chat family: Bearer wins over a same-name header of any case
     _, headers = models_request({
         "base_url": "https://z.example/api", "api_key": "sk",
         "default_headers": {"X-Title": "lithe", "AUTHORIZATION": "nope"},
     })
-    assert headers == {"X-Title": "lithe", "Authorization": "Bearer sk"}
+    assert headers == {"X-Title": "lithe", "Authorization": "Bearer sk", **name}
 
     # messages family: the same rule for x-api-key / anthropic-version
     _, headers = models_request({
@@ -283,14 +284,27 @@ def test_models_request_merges_default_headers_under_the_auth_headers():
                             "Anthropic-Version": "0000-00-00"},
     })
     assert headers == {"X-Title": "lithe", "x-api-key": "sk-a",
-                       "anthropic-version": "2023-06-01"}
+                       "anthropic-version": "2023-06-01", **name}
 
     # absent / empty / non-string entries change nothing
     for extra in (None, {}, {"n": 1}, "nope"):
         _, headers = models_request({"base_url": "https://x/api",
                                      "api_key": "k",
                                      "default_headers": extra})
-        assert headers == {"Authorization": "Bearer k"}
+        assert headers == {"Authorization": "Bearer k", **name}
+
+
+def test_models_subcommand_introduces_the_cli(tmp_path, monkeypatch, capsys):
+    """`lithe models` 发出去的请求里有 CLI 的名字：urllib 默认的 Python-urllib 不再裸奔。"""
+    from lithe_cli import __version__
+    from lithe_cli.main import main
+
+    _hermetic(tmp_path, monkeypatch)
+    ProfileStore().upsert("zhipu", "https://z.example/api", "sk-z", "glm-4.6")
+    seen = _fake_urlopen(monkeypatch)
+
+    assert main(["models", "--profile", "zhipu"]) == 0
+    assert seen["headers"]["user-agent"] == f"lithe-cli/{__version__}"
 
 
 @pytest.mark.parametrize("make, reason", [

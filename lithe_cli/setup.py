@@ -42,7 +42,7 @@ from .profiles import (
     urlopen,
     valid_name,
 )
-from .ui import BOLD, CYAN, GREEN, RED, YELLOW, ui
+from .ui import BOLD, CYAN, GREEN, RED, YELLOW, ui, wrap_text
 
 # The wizard's "no preset, hand-written endpoint" sentinel choice.
 NO_PROVIDER = "none"
@@ -70,17 +70,25 @@ def _provider_choices() -> list[str]:
 
 
 def _preset(provider: str) -> dict:
-    """The preset dict for *provider* ({} for the no-preset sentinel)."""
+    """The preset dict for *provider* ({} for the no-preset sentinel): its
+    config keys, and under ``notes`` what the preset says about itself —
+    where its key comes from, what was checked against the live endpoint —
+    which the wizard shows under the provider choice. ``get_preset`` alone
+    strips the notes."""
     if provider == NO_PROVIDER:
         return {}
     try:
-        from lithe.bundles.providers import get_preset
+        from lithe.bundles.providers import PRESETS, get_preset
     except ImportError:
         return {}
     try:
-        return get_preset(provider)
+        preset = dict(get_preset(provider))
     except ValueError:
         return {}
+    notes = PRESETS.get(provider, {}).get("notes")
+    if isinstance(notes, str) and notes.strip():
+        preset["notes"] = notes
+    return preset
 
 
 def probe_endpoint(base_url: str, api_key: str, provider: str | None = None,
@@ -165,7 +173,10 @@ def run_setup_wizard() -> dict | None:
         return None
     preset = _preset(provider)
     if preset.get("notes"):
-        print(ui.s(f"  · {preset['notes']}", YELLOW))
+        lines = wrap_text(preset["notes"], ui.width - 4)
+        print(ui.s(f"  · {lines[0]}", YELLOW))
+        for line in lines[1:]:
+            print(ui.s(f"    {line}", YELLOW))
 
     env = {
         "base_url": os.environ.get(ENV_BASE_URL, "").strip(),

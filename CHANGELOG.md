@@ -2,9 +2,17 @@
 
 ## Unreleased
 
-Runs on a kernel with per-model preset entries and on the older ones alike
-(the dependency floor stays `lithe>=0.2.2`); what only the new kernel
-brings is marked below.
+Paired with lithe 0.4.1 — the kernel whose every model request carries its
+own name and which serves Kimi Code's subscription endpoint — and verified
+against it (366 passed, 1 skipped) and against 0.2.3 alike (361 passed, 6
+skipped: the dependency floor stays `lithe>=0.2.2`, every change below
+degrades on a kernel from before what it uses, and what only the new kernel
+brings is marked there). What a profile gains through that kernel: eleven
+presets where there were seven (OpenCode Go, DashScope's Beijing region,
+Moonshot's open platform and Kimi Code, each on a frontend of its own), a
+per-model `context_window` / `max_tokens` / `reasoning_effort` spelling from
+the preset's table of its models, and the model calls named
+`User-Agent: lithe/0.4.1`.
 
 - **`/reasoning off` asks the model not to think** (`workbench.settings`,
   `profiles`, `agent`). `off` used to clear the knob — nothing sent — so a
@@ -29,6 +37,48 @@ brings is marked below.
   but the CLI's own `build_llm` read; a transport *instance* (the offline
   tests') is still passed through as it is and is never replaced by a
   profile switch.
+- **a session keeps one wire session id across its turns** (`workbench.core`,
+  `workbench.turns`, `agent`). Each turn is a run of its own and the kernel's
+  fallback session identifier is the run's id, so every turn of a session
+  reached an endpoint as a new conversation — on OpenCode Go, which keys its
+  prompt cache by that identifier, the whole replayed history was paid for in
+  full again on every later turn. A session now gets a random id when it is
+  created, kept in its meta, so it survives a restart; every turn hands it to
+  the kernel as `AgentContext.extra["session_id"]`, which `AgentHost.run`
+  applies to every model call of the run, subagents and the perception calls
+  included. Random, not the session's number: a third-party endpoint has no
+  need to learn it. A session from before this existed gets its id on its
+  first turn since. A one-shot `lithe run` has no session and goes on using
+  the run's id, and a kernel from before `session_id` ignores the key.
+- **`/models` is asked the way the model calls go** (`profiles`,
+  `workbench.endpoints`). The listing is authenticated by the wire frontend
+  actually in use — the profile's `transport` where it names one the kernel
+  knows, else the preset's — instead of the preset's alone: a chat-only relay
+  in front of a `messages` preset (`provider: anthropic, transport: chat`)
+  is no longer asked with `x-api-key`, and every vendor frontend is Bearer,
+  OpenCode Go's Messages-routed models included. The current endpoint's
+  listing now carries the profile's `default_headers` (a gateway's tenant
+  header is needed on both requests) and the frontend a flag named. A
+  preset-only profile — no `base_url`, the preset's official address, the
+  README's own example — is asked there instead of failing as
+  「拉取失败或为空」 in `/models all`. On the Kimi Code root an
+  unauthenticated `GET /models` answers 401 `invalid_authentication_error`
+  (2026-12-13, one keyless request), so a wrong key is named as a refused key
+  there too.
+- **the CLI's own requests carry its name** (`profiles`). `lithe models` and
+  the wizard's probe send `User-Agent: lithe-cli/<version>` instead of
+  urllib's stock `Python-urllib/3.x` — the rule the kernel since 0.4.1 holds
+  its model requests to: a profile's `default_headers` naming the request,
+  in any spelling, wins, and there is never more than one.
+- **the wizard shows a preset's notes** (`setup`). It has meant to since
+  0.1.12 and never did: it read them off `get_preset`, which strips them.
+  With eleven presets — among them Kimi Code's, whose key comes from the
+  Kimi Code console and is refused on the open platform's root — the choice
+  now says what each one is and what it was checked against, wrapped to the
+  terminal.
+- **`/reasoning`'s help no longer says `off` sends nothing**
+  (`workbench.endpoints`): since `off` became a level (above), it is sent in
+  the model's own spelling where its entry has one.
 
 ## 0.4.3 (2026-12-02)
 

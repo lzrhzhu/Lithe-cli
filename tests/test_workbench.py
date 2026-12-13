@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 import pytest
 
@@ -69,6 +70,100 @@ def test_cross_process_resume_replays_history(tmp_path):
     assert any(m.get("role") == "assistant" and "已写入" in (m.get("content") or "")
                for m in msgs)
     assert wb2.sessions.summary(cid)["n_runs"] == 2
+
+
+class _SessionRecorder:
+    """A transport noting, per model call, the session id it went out under."""
+
+    def __init__(self):
+        self.session_ids: list = []
+
+    async def complete(self, client, **kw):
+        self.session_ids.append(kw.get("session_id"))
+        return {"content": "好。", "tool_calls": [], "usage": {}}
+
+
+def _recording(tmp_path) -> tuple[Workbench, _SessionRecorder]:
+    recorder = _SessionRecorder()
+    wb = Workbench(Config(store_dir=tmp_path / "store",
+                          workspace_dir=tmp_path / "ws", transport=recorder))
+    return wb, recorder
+
+
+def _kernel_sends_the_session_id() -> bool:
+    """Whether the kernel hands a frontend the run's session id; one from
+    before the field existed leaves it unseen."""
+    import inspect
+
+    from lithe import LLMConfig
+
+    return "session_id" in inspect.signature(LLMConfig).parameters
+
+
+def test_turns_of_a_session_share_one_wire_session_id(tmp_path):
+    """一个会话的各轮带同一个会话标识。内核的兜底值是 run_id，每轮都是新的：按它命中
+    提示缓存的端点（OpenCode Go）就要每轮为整段历史全价重付。值是随机的，不是会话编号，
+    也不等于任何一次运行的 run_id。"""
+    if not _kernel_sends_the_session_id():
+        pytest.skip("needs a kernel that sends a run's session id")
+    wb, recorder = _recording(tmp_path)
+    wb.open()
+    cid = wb.current["id"]
+    stored = wb.current["meta"]["session_id"]
+    assert re.fullmatch(r"[0-9a-f]{32}", stored)
+    asyncio.run(wb.run_turn("第一轮"))
+    asyncio.run(wb.run_turn("第二轮"))
+    runs = wb.sessions.runs(cid)
+    assert len(runs) == 2 and runs[0].run_id != runs[1].run_id
+    assert recorder.session_ids == [stored, stored]
+    assert stored not in {r.run_id for r in runs}
+
+    # 另一个会话是另一段对话：另一个值
+    wb.new_session()
+    other = wb.current["meta"]["session_id"]
+    assert re.fullmatch(r"[0-9a-f]{32}", other) and other != stored
+    asyncio.run(wb.run_turn("另一段"))
+    assert recorder.session_ids[-1] == other
+
+
+def test_wire_session_id_survives_a_restart(tmp_path):
+    """会话标识存在会话的 meta 里：恢复会话（另一个进程、同一个 store）后沿用它。"""
+    if not _kernel_sends_the_session_id():
+        pytest.skip("needs a kernel that sends a run's session id")
+    wb, _ = _recording(tmp_path)
+    wb.open()
+    cid = wb.current["id"]
+    first = wb.current["meta"]["session_id"]
+    asyncio.run(wb.run_turn("第一轮"))
+
+    wb2, recorder = _recording(tmp_path)
+    wb2.open(resume=str(cid))
+    asyncio.run(wb2.run_turn("第二轮"))
+    assert recorder.session_ids == [first]
+    assert wb2.current["meta"]["session_id"] == first
+
+
+def test_session_from_before_gets_its_wire_session_id_on_its_next_turn(tmp_path):
+    """标识出现之前建的会话 meta 里没有它：下一轮开始时补一个、存进 meta，之后各轮
+    沿用，重启也不变。"""
+    wb, recorder = _recording(tmp_path)
+    wb.open()
+    cid = wb.current["id"]
+    wb.sessions.set_meta(cid, {"session_id": None})
+    wb.current = wb.sessions.get(cid)
+    assert wb.current["meta"]["session_id"] is None
+
+    asyncio.run(wb.run_turn("第一轮"))
+    stored = wb.sessions.get(cid)["meta"]["session_id"]
+    assert isinstance(stored, str) and stored
+    if _kernel_sends_the_session_id():
+        assert recorder.session_ids == [stored]
+
+    wb2, _ = _recording(tmp_path)
+    wb2.open(resume=str(cid))
+    assert wb2.wire_session_id(wb2.current) == stored
+    asyncio.run(wb2.run_turn("第二轮"))
+    assert wb2.sessions.get(cid)["meta"]["session_id"] == stored
 
 
 def test_turn_replay_sends_what_the_live_loop_sent(tmp_path):
@@ -369,6 +464,73 @@ def test_models_all_fans_out_and_reports_qualified(tmp_path, monkeypatch):
     r = asyncio.run(wb.fetch_model_list("all"))
     assert any(t.startswith("✗") for _, t in r.messages)
     assert any("zhipu：" in t for _, t in r.messages)
+
+
+def test_models_current_asks_the_way_the_model_calls_go(tmp_path, monkeypatch):
+    """/models（当前端点）按模型调用的样子去问：带上生效的前端名和档案的 default_headers
+    ——网关要的租户头在两种请求上是一样的，只讲 chat 的中转站也不能按预设的协议去
+    认证。注入的传输层实例不是前端名，不传。"""
+    import lithe_cli.workbench as workbench_mod
+
+    wb = _wb_home(tmp_path, monkeypatch)
+    wb.profiles.upsert("relay", "https://relay.example/v1", "sk-r",
+                       "claude-sonnet-4", provider="anthropic", transport="chat")
+    data = wb.profiles.load()
+    data["profiles"]["relay"]["default_headers"] = {"X-Tenant": "acme"}
+    wb.profiles._save(data)
+    wb.set_profile("relay")
+    seen: list[dict] = []
+
+    def fake_fetch(endpoint, timeout=10.0):
+        seen.append(endpoint)
+        return ["claude-sonnet-4"]
+
+    monkeypatch.setattr(workbench_mod, "fetch_models_for", fake_fetch)
+    r = asyncio.run(wb.fetch_model_list("current"))
+    assert r.messages[0][0] == "ok"
+    assert seen == [{"base_url": "https://relay.example/v1", "api_key": "sk-r",
+                     "provider": "anthropic", "transport": None,
+                     "default_headers": {"X-Tenant": "acme"}}]
+
+    # 真实使用中没有注入的实例：档案的前端名随请求走
+    wb.cfg.transport = "chat"
+    asyncio.run(wb.fetch_model_list("current"))
+    assert seen[-1]["transport"] == "chat"
+    assert seen[-1]["default_headers"] == {"X-Tenant": "acme"}
+
+
+class _ModelsReply:
+    """A urlopen stand-in's response: a one-model list."""
+
+    def read(self):
+        return b'{"data": [{"id": "glm-4.6"}]}'
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_models_all_reaches_preset_only_profiles(tmp_path, monkeypatch):
+    """/models all 对只写 provider、不写 base_url 的档案（README 里的写法，地址由预设补）
+    也要问到：以前拿着没有地址的档案原样去问，直接报"拉取失败或为空"。"""
+    import lithe_cli.profiles as profiles_mod
+
+    wb = _wb_home(tmp_path, monkeypatch)
+    wb.profiles.upsert("preset-only", "", "sk-p", "glm-4.6", provider="zai")
+    assert "base_url" not in wb.profiles.endpoint("preset-only")
+    asked = []
+
+    def fake_urlopen(req, timeout=10.0):
+        asked.append(req.full_url)
+        return _ModelsReply()
+
+    monkeypatch.setattr(profiles_mod, "urlopen", fake_urlopen)
+    r = asyncio.run(wb.fetch_model_list("all"))
+    assert asked and all(url.endswith("/models") for url in asked)
+    assert not any(t.startswith("✗") for _, t in r.messages), r.messages
+    assert "glm-4.6" in wb.profiles.endpoint("preset-only")["cached_models"]
 
 
 def test_recent_models_derived_from_sessions(tmp_path, monkeypatch):
