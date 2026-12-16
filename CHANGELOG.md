@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.5 (2026-12-16)
 
 Paired with lithe 0.4.6 — the kernel whose effort tables became one layer
 in 0.4.4 and which lets a host register an endpoint of its own in 0.4.6 —
