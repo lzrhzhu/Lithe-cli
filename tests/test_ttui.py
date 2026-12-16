@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import _tc, make_config
+from conftest import _tc, has_effort_tables, make_config
 
 textual = pytest.importorskip("textual")
 
@@ -1058,13 +1058,57 @@ def test_f6_opens_reasoning_picker_and_applies(tmp_path):
             await pilot.press("f6")
             await pilot.pause()
             assert isinstance(app.screen, PickerModal)
+            assert app.screen.title == "推理强度"
+            # the knob cleared first (0 = 默认), then the fixed list
             levels = [p["level"] for p, _ in app.screen.items]
-            assert levels == ["off", "minimal", "low", "medium", "high"]
-            for _ in range(4):  # off -> high
+            assert levels == ["default", "off", "minimal", "low", "medium", "high"]
+            for _ in range(5):  # default -> high
                 await pilot.press("down")
             await pilot.press("enter")
             await pilot.pause()
             assert app.cfg.reasoning_effort == "high"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not has_effort_tables(),
+                    reason="needs a kernel with one-layer effort tables")
+def test_f6_offers_what_the_model_may_be_asked_for(tmp_path):
+    """F6 的档位来自模型在它平台上的条目（内核的 effort 表）：按强度排序，模型自己的
+    写法跟着档位，关不掉的模型把 off 列为不可选——选了就按名字拒绝，不悄悄改成默认。"""
+
+    async def scenario():
+        app = _app(tmp_path, [])
+        app.cfg.provider, app.cfg.model = "opencode_go", "glm-5.4"
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.press("f6")
+            await pilot.pause()
+            assert isinstance(app.screen, PickerModal)
+            assert app.screen.title == "推理强度 · glm-5.4"
+            rows = [(p["level"], p.get("blocked", False), label)
+                    for p, label in app.screen.items]
+            assert [level for level, _b, _l in rows] == [
+                "default", "low", "medium", "high", "off"]
+            assert rows[-1][1] is True and "关不掉思考" in rows[-1][2]
+            assert "●" in rows[0][2], "未设置时默认一行是当前项"
+            for _ in range(4):  # default -> the blocked off
+                await pilot.press("down")
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.cfg.reasoning_effort is None, "关不掉的档位不生效"
+            assert "关不掉思考" in _conv_text(app)
+
+            await pilot.press("f6")
+            await pilot.pause()
+            for _ in range(3):  # default -> high
+                await pilot.press("down")
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.cfg.reasoning_effort == "high"
+            await pilot.press("f6")
+            await pilot.pause()
+            rows = [(p["level"], label) for p, label in app.screen.items]
+            assert "●" in dict(rows)["high"]
 
     asyncio.run(scenario())
 

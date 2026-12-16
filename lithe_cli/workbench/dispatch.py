@@ -170,13 +170,10 @@ class DispatchMixin:
         if cmd == "set":
             if not arg:
                 for row in self.settings_rows():
-                    value = row["value"]
-                    shown = "on" if value is True else "off" \
-                        if value is False or value is None else value
                     hint = "" if row["kind"] != "enum" \
                         else "（/reasoning 或 F6 调整）"
                     result.say("dim",
-                               f"  {row['key']:<10} {str(shown):<6} "
+                               f"  {row['key']:<10} {str(row['shown']):<6} "
                                f"{row['label']}{hint}")
                 result.say("dim", "（/set 名称 on|off 或 /set 序号；数值项 /set 名称 值）")
                 result.overlay = "set"

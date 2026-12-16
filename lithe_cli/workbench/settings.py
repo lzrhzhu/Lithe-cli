@@ -1,12 +1,17 @@
 """The /set-able knobs: definitions and the SettingMixin that parses and
 applies them on the shared Config. Order here is the /set display order;
 kind drives parsing (bool toggles, int/float need a value, enum passes
-verbatim with off = clear)."""
+verbatim with off = clear; the reasoning effort, the one enum, goes
+through :mod:`lithe_cli.effort`, which knows what the current model may
+be asked for)."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
 from ..commands import ActionResult
+from ..effort import (
+    DEFAULT_TIERS, UNSET, current_label, effort_offer, resolve_level)
+from ..effort import names as level_names
 
 if TYPE_CHECKING:
     from ..config import Config
@@ -36,7 +41,7 @@ _SETTING_DEFS: list[tuple[str, str, str, str]] = [
     ("max-cost", "max_cost", "单轮成本预算 $（off = 不限）", "float"),
     ("max-tokens", "max_total_tokens", "单轮 token 预算（off = 不限）", "int"),
     ("reasoning-effort", "reasoning_effort",
-     "推理强度（off/minimal/low/medium/high，原样透传）", "enum"),
+     "推理强度（档位随当前模型，/reasoning 列出）", "enum"),
 ]
 # Settings whose change alters the next turn's tool registry (vs. sampling
 # or rendering knobs): flipping them invalidates the /tools cache.
@@ -47,9 +52,21 @@ _TOOL_AFFECTING = {"shell", "code", "vision", "document", "download",
 _NULLABLE = {"temperature", "max-output-tokens", "max-cost", "max-tokens"}
 _TRUTHY = {"on", "true", "1", "开"}
 _FALSY = {"off", "false", "0", "关"}
-# Reasoning levels offered by /reasoning; any other typed token passes
-# through verbatim (rare per-model values like "none" stay reachable).
-REASONING_LEVELS = ("off", "minimal", "low", "medium", "high")
+# The reasoning levels offered where nothing says what the model takes;
+# on a kernel with effort tables the offer follows the model's entry
+# instead (lithe_cli.effort.effort_offer). Kept under its old name.
+REASONING_LEVELS = DEFAULT_TIERS
+
+
+def _shown(value: bool | str | int | float | None, kind: str) -> str:
+    """A knob's value as the /set listings and messages print it."""
+    if value is True:
+        return "on"
+    if value is False:
+        return "off"
+    if value is None:
+        return "默认" if kind == "enum" else "off"
+    return str(value)
 
 
 class SettingMixin:
@@ -62,12 +79,18 @@ class SettingMixin:
     # -- session-adjustable settings (/set) -------------------------------------
 
     def settings_rows(self) -> list[dict]:
-        """Current values of the /set-able knobs, in display order."""
-        return [
-            {"key": key, "label": label, "kind": kind,
-             "value": getattr(self.cfg, attr)}
-            for key, attr, label, kind in _SETTING_DEFS
-        ]
+        """Current values of the /set-able knobs, in display order.
+
+        ``shown`` is the value as the listings print it (:func:`_shown`;
+        for the reasoning effort an unset knob is 默认 — not ``off``,
+        which has been a level of its own since 0.4.4).
+        """
+        rows = []
+        for key, attr, label, kind in _SETTING_DEFS:
+            value = getattr(self.cfg, attr)
+            rows.append({"key": key, "label": label, "kind": kind,
+                         "value": value, "shown": _shown(value, kind)})
+        return rows
 
     def _setting_def(self, key: str) -> tuple[str, str, str, str] | None:
         """Resolve a /set argument (user key, underscore variant, or 序号)."""
@@ -96,9 +119,13 @@ class SettingMixin:
             return result
         ukey, attr, label, kind = defn
         current = getattr(self.cfg, attr)
-        # one variable for every kind: bool toggle, verbatim enum token,
-        # parsed int/float, or None for a cleared knob
+        # one variable for every kind: bool toggle, the reasoning effort
+        # (a tier, a verbatim word, or None when cleared), parsed
+        # int/float, or None for a cleared knob
         new: bool | str | int | float | None
+        # what is worth saying beside the confirmation (the effort's fold
+        # or spelling; nothing for the other kinds)
+        notes: tuple[str, ...] = ()
         if kind == "bool":
             token = value.strip().lower()
             if not token:
@@ -113,16 +140,21 @@ class SettingMixin:
         elif kind == "enum":
             token = value.strip()
             if not token:
-                known = "、".join(REASONING_LEVELS)
+                offer = effort_offer(self.cfg)
+                known = "、".join((UNSET, level_names(offer.levels)))
                 result.say("err", f"用法：/reasoning 级别（{known}；当前 "
-                                  f"{current or 'off'}）")
+                                  f"{current_label(self.cfg, brief=True)}）")
                 return result
-            # "off" is kept as the level it is — the user is not asking the
-            # model to think; build_llm says it in the model's own spelling
-            # where its platform knows one, else sends nothing. Other tokens
-            # pass through verbatim — which values the model accepts is the
-            # endpoint's call (400 diagnostics catch mistakes).
-            new = "off" if token.lower() == "off" else token
+            # "off" is the level it is — the user is not asking the model
+            # to think — and build_llm says it in the model's own
+            # spelling where its platform knows one, else sends nothing.
+            # What the current model may be asked for, and what is refused
+            # (a model that cannot be switched off), is effort's to say.
+            choice = resolve_level(self.cfg, token)
+            if choice.error:
+                result.say("err", choice.error)
+                return result
+            new, notes = choice.value, choice.notes
         else:
             token = value.strip().lower()
             if not value.strip():
@@ -146,17 +178,16 @@ class SettingMixin:
                     result.say("err", f"{ukey} 必须为正数")
                     return result
         if new == current:
-            result.say("dim", f"{label}：已是 {new if new is not None else 'off'}")
+            result.say("dim", f"{label}：已是 {_shown(new, kind)}")
             return result
         setattr(self.cfg, attr, new)
         if ukey in _TOOL_AFFECTING:
             self._tool_names = None  # /tools must re-derive the registry
             result.changed = True
-        shown = "on" if new is True else "off" \
-            if new is False or new is None else new
-        was = "on" if current is True else "off" \
-            if current is False or current is None else current
-        result.say("ok", f"{ukey}：{was} → {shown}，下一轮生效")
+        result.say("ok", f"{ukey}：{_shown(current, kind)} → {_shown(new, kind)}，"
+                         f"下一轮生效")
+        for note in notes:
+            result.say("dim", f"（{note}）")
         if ukey == "shell" and new is True:
             result.say("warn", "run_command 以当前用户权限执行、非沙箱、结果不可撤销")
         elif ukey == "code" and new is True:

@@ -56,6 +56,7 @@ from lithe.bundles.workspace import register_file_tools
 from lithe.bundles.todos import register_todo_tools
 
 from .config import Config
+from .effort import effort_notice
 from .ui import (
     BOLD,
     CYAN,
@@ -311,9 +312,11 @@ def _effort_for(cfg: Config) -> str | None:
     """The reasoning effort to ask the model for.
 
     ``off`` is a word of this CLI's own: the user is not asking the model
-    to think. A model whose platform entry knows how to say that is asked in
-    its own spelling — the kernel's preset lays that row on — and any other
-    model is simply not asked: nothing is sent, as before.
+    to think. A model whose platform entry knows how to say that is asked
+    in its own spelling — the kernel's preset lays that cell on — and any
+    other model is simply not asked: nothing is sent, as before. What a
+    model may be asked for, and when it cannot be switched off at all, is
+    :mod:`lithe_cli.effort`'s to say before the level is ever set.
     """
     effort = cfg.reasoning_effort
     if effort is None or effort.strip().lower() != "off":
@@ -826,6 +829,15 @@ async def execute(
                 print(ui.s(f"  ⚙ MCP {name}: {len(res)} 个工具", CYAN))
             else:
                 ui.error(f"MCP {name}: {res}")
+    notice = effort_notice(cfg)
+    if notice:
+        # The stored level cannot reach this model (a model switched to
+        # after the level was set): said before the first token, on the
+        # channel the front-end reads, instead of a silent default.
+        if on_event is not None:
+            on_event({"type": "command_output", "style": "warn", "text": notice})
+        else:
+            ui.warn(notice)
     ev: dict = {}
     pending: dict[str, float] = {}
     try:

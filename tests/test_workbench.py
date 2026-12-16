@@ -717,8 +717,8 @@ def test_reasoning_bare_lists_levels_and_opens_picker(tmp_path):
     wb = _wb(tmp_path, [])
     r = wb.dispatch("/reasoning")
     text = "".join(t for _, t in r.messages)
-    assert "当前推理强度：off" in text
-    for level in ("off", "minimal", "low", "medium", "high"):
+    assert "当前推理强度：默认（未设置）" in text, "没设置不再是 off：off 是一个档位"
+    for level in ("0. 默认", "1. off", "minimal", "low", "medium", "high"):
         assert level in text
     assert r.overlay == "reasoning"
 

@@ -53,6 +53,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .effort import cleaned
+
 ENV_API_KEY = "LITHE_API_KEY"
 ENV_BASE_URL = "LITHE_BASE_URL"
 ENV_MODEL = "LITHE_MODEL"
@@ -166,7 +168,8 @@ class Config:
     # values the current model accepts is the endpoint's call. None sends
     # nothing. "off" is the user not asking the model to think: said in the
     # model's own spelling where its platform entry knows one (see
-    # agent.build_llm), and otherwise nothing is sent.
+    # agent.build_llm), and otherwise nothing is sent. What the current
+    # model may be asked for is lithe_cli.effort's to say.
     reasoning_effort: str | None = None
 
     @property
@@ -435,9 +438,9 @@ def load_config(args: Any) -> Config:
                     f"或档案里的 transport 字段。"
                 ) from exc
     # Reasoning effort: flag > saved profile field. "off" is kept as the
-    # level it is — not asking the model to think — and build_llm says it in
-    # the model's own spelling, or sends nothing. An in-session /reasoning
-    # overrides both.
+    # level it is — not asking the model to think — and build_llm says it
+    # in the model's own spelling, or sends nothing. An unset word
+    # ("default") is nothing set. An in-session /reasoning overrides both.
     effort = g("reasoning_effort", None) or saved.get("reasoning_effort")
     # Document dialect for analyze_document: flag > profile field. The
     # provider preset's default fills in inside build_llm (apply_preset
@@ -470,8 +473,7 @@ def load_config(args: Any) -> Config:
         extra_body=saved.get("extra_body"),
         default_headers=saved.get("default_headers"),
         pricing=saved.get("pricing"),
-        reasoning_effort=(effort.strip() if isinstance(effort, str) and effort.strip()
-                          else None),
+        reasoning_effort=cleaned(effort) if isinstance(effort, str) else None,
         store_dir=store_dir,
         workspace_dir=workspace_dir,
         user_id=g("user", None) or DEFAULT_USER,

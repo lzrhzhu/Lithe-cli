@@ -51,7 +51,7 @@ and contributes `LLMConfig` defaults (transport, `extra_body`,
 model, the preset knows the endpoint shape. `--provider` /
 `LITHE_PROVIDER` override the profile field; `config --list` / `--show`
 display it; an unknown name fails loudly with the available presets
-(with lithe 0.4.1: anthropic / openai / zai / deepseek / openrouter / qwen /
+(with lithe 0.4.6: anthropic / openai / zai / deepseek / openrouter / qwen /
 moonshot / opencode_go / dashscope_beijing / moonshot_cn / kimi_code_cn —
 the last four are vendor endpoints on a wire frontend of their own).
 
@@ -311,17 +311,31 @@ turning `shell` on restates its trust warning. `/tools` re-derives the
 registry after a capability flip, so the listing always matches what the
 next turn will see.
 
-**Reasoning intensity**: `/reasoning` (or `F6`) picks a level —
-`off / minimal / low / medium / high`, or any value your model accepts
-(`none` on some) typed directly; `--save` persists it to the profile. The
-kernel maps it per protocol (`reasoning_effort` on chat-completions,
-`reasoning.effort` on Responses) and combines it with
+**Reasoning intensity**: `/reasoning` (or `F6`) lists what the *current
+model* may be asked for and picks from it. On lithe 0.4.4+ the list is the
+model's effort table on its platform (the kernel's
+`effort_levels(provider, model)`): `off / low / medium / high`, plus the
+levels the platform carries past them (`minimal` / `xhigh` / `max`),
+least to most intense, each with the word the model is actually asked
+where its platform spells the tier otherwise (`off` sent as `none`; a
+`medium` the platform has no word for sent as `high`). What the model
+cannot take is shown, not offered: a model that cannot be switched off
+lists `off` as blocked — choosing it is refused by name — and so is a
+level whose cell sends nothing. `0` (or `/reasoning default`) clears the
+knob: nothing is sent and the model follows its own default (`off` has
+been a level of its own since 0.4.4, and an unset knob reads 默认). Where
+nothing says what a model takes — no provider preset, a model no entry
+names, a kernel before 0.4.4 — the fixed list
+`off / minimal / low / medium / high` stands in and any other word passes
+as given, the endpoint's own error naming what it takes. `--save`
+persists the level to the profile. The kernel maps the tier per protocol
+(`reasoning_effort` on chat-completions, `reasoning.effort` on Responses,
+`thinking` / `output_config.effort` on Messages) and combines it with
 `extra_body["reasoning"]` siblings such as OpenRouter's
-`max_tokens`/`exclude`. The sidebar shows the active level when set. `off`
-means *don't ask the model to think*: on a model whose platform entry
-knows how to say that (a kernel with per-model preset entries) it is sent
-in that spelling, so it does turn thinking off on a model that thinks by
-default; on any other model nothing is sent.
+`max_tokens`/`exclude`. The sidebar shows the level when one is set. A
+level the model cannot take after a model switch — a profile saved with
+`off`, switched to a model that thinks no matter what — is said at the
+turn's start instead of silently sending nothing.
 
 ### Extra capabilities
 

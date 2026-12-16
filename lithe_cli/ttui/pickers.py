@@ -8,6 +8,9 @@ import asyncio
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
+from rich.markup import escape
+
+from ..effort import UNSET, effort_offer
 from ..ttui_widgets import (
     ConfirmModal, FormModal, HistoryInput, PickerModal,
 )
@@ -47,7 +50,7 @@ class PickerMixin(_Base):
 
     def _open_picker(self, name: str) -> None:
         if name == "sessions":
-            items = []
+            items: list[tuple[dict, str]] = []
             for row in self.wb.session_list():
                 mark = "●" if row["id"] in self.wb.busy_ids() else (
                     "✓" if row.get("last_status") == "done" else "·")
@@ -115,17 +118,15 @@ class PickerMixin(_Base):
             for row in self.wb.settings_rows():
                 value = row["value"]
                 if row["kind"] == "bool":
-                    shown = "on" if value else "off"
                     items.append((
                         {"key": row["key"]},
                         f"{'[green]●[/] ' if value else '○ '}"
-                        f"{row['key']:<10} {shown:<4}{row['label']}",
+                        f"{row['key']:<10} {row['shown']:<4}{row['label']}",
                     ))
                 else:
-                    shown = "off" if value is None else value
                     items.append((
                         {"kind": "hint"},
-                        f"  {row['key']:<10} {shown!s:<6}{row['label']}"
+                        f"  {row['key']:<10} {row['shown']!s:<6}{row['label']}"
                         f"（/set {row['key']} 值）",
                     ))
             self.push_screen(PickerModal(
@@ -135,19 +136,31 @@ class PickerMixin(_Base):
                 live_toggle=self._toggle_setting_live,
             ), self._set_picked)
         elif name == "reasoning":
-            from ..workbench import REASONING_LEVELS
-
-            current = self.cfg.reasoning_effort or "off"
+            # What the current model may be asked for (lithe_cli.effort):
+            # the knob cleared first, then the levels least to most
+            # intense, and a tier the model refuses under them — shown,
+            # never silently missing, and refused by name if chosen.
+            offer = effort_offer(self.cfg)
+            active = (self.cfg.reasoning_effort or "").strip().lower() or UNSET
+            title = "推理强度"
+            if offer.per_model:
+                title += f" · {escape(self.cfg.model or '')}"
             items = []
-            for level in REASONING_LEVELS:
-                active = level == current
-                label = {"off": "关闭思考"}.get(level, level)
+            mark = "[green]●[/] " if active == UNSET else " "
+            items.append(({"level": UNSET},
+                          f"{mark}默认  [dim]不发送，按模型自己的默认[/]"))
+            for level in offer.levels:
+                mark = "[green]●[/] " if level.tier == active else " "
+                note = f"  [dim]{escape(level.note)}[/]" if level.note else ""
+                items.append(({"level": level.tier}, f"{mark}{level.tier}{note}"))
+            for level in offer.blocked:
+                current = "（当前设置）" if level.tier == active else ""
                 items.append((
-                    {"level": level},
-                    f"{'[green]●[/] ' if active else ' '}{label}",
+                    {"level": level.tier, "blocked": True},
+                    f"[dim]✗ {level.tier}  {escape(level.note)}{current}[/]",
                 ))
             self.push_screen(PickerModal(
-                "推理强度", items,
+                title, items,
                 "Enter 应用 · s 存为档案默认 · Esc 关闭",
                 letter_actions={"s": "_picker_save_reasoning"},
             ), self._reasoning_picked)

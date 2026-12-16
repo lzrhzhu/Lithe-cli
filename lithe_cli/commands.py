@@ -26,7 +26,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "rename": ("标题", "重命名当前会话"),
     "model": ("[名称|档案:模型|--save]", "查看/切换模型（F4 同效）；常用区置顶，档案:模型 跨档案切换；--save 存为档案默认"),
     "models": ("[all]", "从端点拉取模型列表并缓存；all 并行拉取全部档案（限定名显示）"),
-    "reasoning": ("[级别|--save]", "查看/设置推理强度（F6 同效）；off/minimal/low/medium/high，下一轮生效"),
+    "reasoning": ("[级别|--save]", "查看/设置推理强度（F6 同效）；档位随当前模型，off/low/medium/high 等，default 清除，下一轮生效"),
     "profile": ("[名称]", "查看/切换 provider 档案（列表含 provider · 协议标注）"),
     "fav": ("[档案:模型]", "查看/收藏常用模型；/model 列表与 F4 选择器顶部直达"),
     "set": ("[名称] [值]", "查看/调整运行设置（F5 同效）；面板内空格连切不关闭、Enter 切换并关闭，下一轮生效"),

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, cast
 
 from ..commands import ActionResult
 from ..diag import log, safe_endpoint, safe_host
-from .settings import REASONING_LEVELS
+from ..effort import UNSET, effort_offer, listing
 
 if TYPE_CHECKING:
     from ..config import Config
@@ -198,27 +198,27 @@ class EndpointMixin:
     def set_reasoning(self, arg: str, *, save: bool = False) -> ActionResult:
         """``/reasoning`` — view / set the reasoning-effort knob.
 
-        ``arg`` empty → listing + picker overlay; otherwise a level (or any
-        verbatim token); ``off`` clears. ``--save`` persists to the profile.
+        ``arg`` empty → the listing of what the current model may be asked
+        for (:func:`lithe_cli.effort.listing`) + picker overlay. A number
+        picks from that list, ``0`` clearing the knob; otherwise a level,
+        or any verbatim word. ``--save`` persists to the profile.
         """
         result = ActionResult()
         arg = arg.strip()
+        offer = effort_offer(self.cfg)
         if not arg:
-            current = self.cfg.reasoning_effort or "off"
-            result.say("dim", f"当前推理强度：{current}")
-            for i, level in enumerate(REASONING_LEVELS, 1):
-                mark = "●" if level == current else " "
-                result.say("dim", f" {mark} {i}. {level}")
-            result.say("dim", "（/reasoning 级别 或 /reasoning 序号；off 是不要求思考；"
-                              "--save 存为档案默认）")
+            result.messages.extend(listing(self.cfg, offer))
             result.overlay = "reasoning"
             return result
         if arg.isdigit():
-            idx = int(arg) - 1
-            if not 0 <= idx < len(REASONING_LEVELS):
-                result.say("err", f"序号超出范围（1–{len(REASONING_LEVELS)}）")
+            idx = int(arg)
+            if idx == 0:
+                arg = UNSET
+            elif idx <= len(offer.levels):
+                arg = offer.levels[idx - 1].tier
+            else:
+                result.say("err", f"序号超出范围（0–{len(offer.levels)}）")
                 return result
-            arg = REASONING_LEVELS[idx]
         r = self.set_setting("reasoning-effort", arg)
         result.messages.extend(r.messages)
         if r.messages and r.messages[0][0] == "ok" and save:

@@ -169,8 +169,10 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sp.add_argument(
             "--reasoning-effort", metavar="LEVEL", default=None,
-            help="reasoning intensity (off/minimal/low/medium/high, model "
-            "dependent; profile field reasoning_effort; in-session /reasoning)",
+            help="reasoning intensity tier (off/low/medium/high and the "
+            "levels the model's platform carries past them - what "
+            "/reasoning lists for the model; profile field "
+            "reasoning_effort; in-session /reasoning)",
         )
 
     def machine_readable(sp: argparse.ArgumentParser) -> None:

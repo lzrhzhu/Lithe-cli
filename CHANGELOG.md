@@ -1,5 +1,62 @@
 # Changelog
 
+## Unreleased
+
+Paired with lithe 0.4.6 — the kernel whose effort tables became one layer
+in 0.4.4 and which lets a host register an endpoint of its own in 0.4.6 —
+and verified against it (393 passed, 1 skipped) and against 0.2.3 alike
+(367 passed, 27 skipped: the dependency floor stays `lithe>=0.2.2`, every
+change below degrades on a kernel from before what it uses, and what only
+the new kernel brings is marked there). Nothing in 0.4.2–0.4.6 asked a
+host to change a line: the sandbox bundle's round (0.4.2) is the kernel's
+own, and an `off` asked of a model that cannot be switched off — a
+`ValueError` from `apply_preset` since 0.4.4 — never reached the kernel,
+the CLI looking at `effort_levels` first.
+
+- **`/reasoning` and F6 offer what the current model may be asked for**
+  (`effort` — a new module — `workbench.settings`, `workbench.endpoints`,
+  `ttui.pickers`). The selector was one fixed list — off / minimal / low /
+  medium / high — whoever the model was, because the kernel's tables
+  could not carry one (lithe's CHANGELOG 0.4.4: of 123 entries, 60 named
+  `off` alone and 47 nothing). Since lithe 0.4.4 every entry carries a
+  whole effort table and `effort_levels(provider, model)` answers what a
+  host may ask for; the listing and the picker read it now: `off / low /
+  medium / high` and the tiers a platform carries past them (`minimal` /
+  `xhigh` / `max`), least to most intense (the kernel's tuple is
+  alphabetical), each with the word the model is asked where its platform
+  spells the tier otherwise — `off` as `none` on gpt-5.6-luna and as
+  `disabled` on qwen3.8-flash (OpenCode Go); Kimi K3's `medium` asked as
+  `high`; Kimi Code's `minimal` as `low`; a model that reads only
+  `enable_thinking` marked as telling no level from another. A model that
+  cannot be switched off (`OFF_NEVER`: glm-5.4 on OpenCode Go, the K3.1
+  Pro pair on Kimi Code, …) lists `off` as blocked, and `/reasoning off`
+  is refused, naming the model and what it may be asked for; a tier whose
+  cell sends nothing (`kimi-k2.6`'s low / medium / high) is refused the
+  same way — before, either set succeeded and nothing went out. A word the
+  table does not name is still sent as given, now with a line saying so. A
+  preset a host registers with `register_preset` (lithe 0.4.6) is read
+  the same way. On an older kernel, for a model no entry names, and
+  without a provider preset, the fixed list stands and every word passes
+  as before.
+- **an unset effort reads 默认, and `0` / `default` clears the knob**
+  (`effort`, `workbench`). The listing said `当前推理强度：off` for a knob
+  nothing had set — true while `off` meant "send nothing", not since
+  `off` became a level (0.4.4): on a model that thinks by default the two
+  are different requests. Unset is its own row now (`/reasoning 0`, or
+  `/reasoning default`), clears the config and — with `--save` — the
+  profile field; the `/set` listing and the F5 picker say 默认 for it too,
+  and `--reasoning-effort default` means the same over a saved level
+  (`config`).
+- **a level the model cannot take is said at the turn's start**
+  (`agent.execute`, `effort.effort_notice`). A level is set once and the
+  model can change after it: a profile saved with `off`, switched to a
+  model that cannot be switched off, sent nothing — the model ran at its
+  own default while the knob said `off`. The turn now opens with a line
+  saying so (`glm-5.4 关不掉思考，这一档不发送，本轮按模型默认`), and
+  `/reasoning` shows it under the current level. The wire is unchanged.
+- **help texts**: `/reasoning`'s line and `--reasoning-effort`'s no longer
+  promise one fixed vocabulary (`commands`, `cli_parser`).
+
 ## 0.4.4 (2026-12-13)
 
 Paired with lithe 0.4.1 — the kernel whose every model request carries its

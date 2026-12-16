@@ -53,3 +53,12 @@ def make_config(tmp_path: Path, responses: list[dict]) -> Config:
         workspace_dir=tmp_path / "ws",
         transport=scripted_transport(responses),
     )
+
+
+def has_effort_tables() -> bool:
+    """Whether the kernel's effort tables are one layer (lithe 0.4.4):
+    ``effort_levels`` then answers what a host may ask for, and the
+    reasoning-effort control follows the model's entry on its platform."""
+    import lithe.bundles.providers as providers
+
+    return hasattr(providers, "OFF_NEVER")
