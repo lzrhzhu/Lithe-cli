@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.6 (2026-12-21)
 
 The defaults round, the CLI's part — no new kernel needed: verified against
 lithe 0.4.6 (396 passed, 1 skipped) and against 0.2.3 alike (370 passed,
