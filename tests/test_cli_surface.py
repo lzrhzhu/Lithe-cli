@@ -752,6 +752,31 @@ def test_cmd_run_exit_codes_through_a_scripted_transport(tmp_path):
     assert _cmd_run(make_config(tmp_path / "ok", WRITE_THEN_ANSWER), "写 a.txt") == 0
 
 
+def test_a_long_turn_is_no_longer_stopped_at_35_steps(tmp_path, capsys):
+    """The step cap used to be 35 by default: a longer turn ended with
+    status max_steps (exit 3) and the kernel's "已达到最大步数" text. The
+    cap is opt-in now — a model that reads a file 60 times and then
+    answers finishes with status done, and an explicit cap still ends it."""
+    from lithe_cli.main import _cmd_run
+
+    responses = [
+        *({"tool_calls": [_tc("read_file", {"path": "a.txt"}, f"c{i}")]}
+          for i in range(60)),
+        {"content": "读完了。"},
+    ]
+    cfg = make_config(tmp_path, responses)
+    cfg.workspace_dir.mkdir(parents=True)
+    (cfg.workspace_dir / "a.txt").write_text("x", encoding="utf-8")
+    assert _cmd_run(cfg, "读 a.txt") == 0
+    assert "steps 61" in capsys.readouterr().out
+
+    capped = make_config(tmp_path / "capped", responses)
+    capped.max_steps = 35  # the same turn under the old default
+    capped.workspace_dir.mkdir(parents=True)
+    (capped.workspace_dir / "a.txt").write_text("x", encoding="utf-8")
+    assert _cmd_run(capped, "读 a.txt") == 3
+
+
 def test_run_resume_exit_code_budget_exceeded(tmp_path, monkeypatch, capsys):
     ids = _sessions(tmp_path)
     # a tool call first: the budget cut happens after a step that would

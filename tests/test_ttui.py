@@ -1126,11 +1126,11 @@ def test_f5_settings_picker_toggles_bool(tmp_path):
             assert isinstance(app.screen, PickerModal)
             keys = [p.get("key") for p, _ in app.screen.items]
             assert keys[0] == "shell"  # first bool row
-            assert app.cfg.shell is False
-            await pilot.press("enter")  # toggle shell on
+            assert app.cfg.shell is True  # on by default
+            await pilot.press("enter")  # toggle shell off
             await pilot.pause()
-            assert app.cfg.shell is True
-            assert "shell：off → on" in _conv_text(app)
+            assert app.cfg.shell is False
+            assert "shell：on → off" in _conv_text(app)
 
     asyncio.run(scenario())
 
@@ -1146,18 +1146,23 @@ def test_f5_space_toggles_in_place_without_closing(tmp_path):
             await pilot.press("f5")
             await pilot.pause()
             assert isinstance(app.screen, PickerModal)
-            await pilot.press("space")  # shell off -> on
+            await pilot.press("space")  # shell on -> off
             await pilot.pause()
-            assert app.cfg.shell is True
+            assert app.cfg.shell is False
             assert isinstance(app.screen, PickerModal), "空格不得关闭设置面板"
             await pilot.press("down")
-            await pilot.press("space")  # code off -> on
+            await pilot.press("space")  # code on -> off
             await pilot.pause()
-            assert app.cfg.code is True and app.cfg.shell is True
+            assert app.cfg.code is False and app.cfg.shell is False
             assert isinstance(app.screen, PickerModal)
-            # the flipped row's label reflects the new state in place
+            await pilot.press("up")
+            await pilot.press("space")  # shell off -> on again
+            await pilot.pause()
+            assert app.cfg.shell is True and app.cfg.code is False
+            # the flipped rows' labels reflect the new state in place
             labels = [label for _payload, label in app.screen.items]
             assert any("shell" in text and "●" in text for text in labels)
+            assert any("code" in text and "○" in text for text in labels)
 
     asyncio.run(scenario())
 

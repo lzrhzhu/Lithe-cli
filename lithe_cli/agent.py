@@ -13,10 +13,11 @@ Everything here maps lithe's host contract onto CLI defaults:
   preset) and ``--download`` (SSRF-guarded network fetch) are ON by
   default (``--no-vision`` / ``--no-document`` / ``--no-download`` or
   in-session ``/set`` disable); the execution surfaces — ``--code``
-  (Python under bwrap where installed; on by default only there, since
-  without bwrap it is an unsandboxed subprocess) and ``--shell`` (native
-  host commands, off until asked for) — let the agent run tests, lint and
-  type checks after an edit; ``--skills`` (markdown skill library),
+  (Python under bwrap where installed, an unsandboxed subprocess
+  elsewhere) and ``--shell`` (native host commands, screened by the
+  dangerous-command guard) — are on by default too (``--no-code`` /
+  ``--no-shell``), and let the agent run tests, lint and type checks
+  after an edit; ``--skills`` (markdown skill library),
   ``--mcp`` (external MCP servers) and ``--subagents`` (kernel
   delegation on the CLI's default roster, on by default) complete the
   roster;
@@ -448,6 +449,19 @@ def build_registry(
     return reg
 
 
+# The kernel's step budget for a turn with no cap. The kernel takes an int
+# and counts ``range(1, max_steps + 1)`` — on every kernel the CLI runs
+# against (lithe>=0.2.2) — so "no cap" is a count no turn reaches: the turn
+# still ends by the model's answer, the stop handle, or a run budget.
+UNLIMITED_STEPS = sys.maxsize
+
+
+def step_budget(cfg: Config) -> int:
+    """The ``max_steps`` the kernel is given: the configured cap, else
+    :data:`UNLIMITED_STEPS`."""
+    return cfg.max_steps if cfg.max_steps is not None else UNLIMITED_STEPS
+
+
 def build_host(cfg: Config, reg: ToolRegistry) -> AgentHost:
     """Build the AgentHost; the store lands under cfg.store_dir."""
     store = JsonlRunStore(cfg.store_dir)
@@ -456,7 +470,7 @@ def build_host(cfg: Config, reg: ToolRegistry) -> AgentHost:
         reg,
         build_llm(cfg),
         store,
-        max_steps=cfg.max_steps,
+        max_steps=step_budget(cfg),
         max_cost=cfg.max_cost,
         max_total_tokens=cfg.max_total_tokens,
         build_system_prompt=lambda ctx, mode, anchor: prompt,

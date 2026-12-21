@@ -140,7 +140,9 @@ $ lithe run "总结 README.md 的要点，存到 SUMMARY.md"
 修改已有文件时，助手优先调用 `edit_file` 或 `apply_patch` 做局部更新；只有新建文件或需要整体替换时才使用 `write_file`。工具调用界面只显示工具名、文件路径等摘要，文件写入/编辑的结果带 `+N -M 行` 的行数变化提示（lithe 0.1.0 起由内核统计）。
 
 `--stream` streams tokens as they generate; `-v` adds per-call
-usage/context gauges; `--max-steps` caps the tool loop;
+usage/context gauges; `--max-steps N` caps the tool loop (no cap by
+default — a turn runs until the model answers, you cancel, or a run
+budget ends it; `--max-steps 0` is the same as omitting it);
 `--context-window` enables fullness gauges; `--reasoning-effort LEVEL`
 sets the reasoning intensity for one invocation (flag > profile field;
 `/reasoning` adjusts it in-session). Run budgets end the turn with
@@ -173,7 +175,7 @@ the line renderer, `--resume` and the full-screen one-shot:
 | 0 | `done` | the turn finished with a final answer |
 | 1 | `failed` / `empty_response` / anything unknown | the run errored, the model answered nothing, or no status arrived — never a silent success |
 | 2 | `cancelled` | stopped with Ctrl+C (the run's stop handle) |
-| 3 | `max_steps` | the tool-loop step budget ran out |
+| 3 | `max_steps` | the `--max-steps` cap ran out (there is none by default) |
 | 4 | `budget_exceeded` | `--max-cost` / `--max-tokens` was crossed |
 
 Ctrl+C interrupting the process itself still exits 130.
@@ -303,7 +305,7 @@ are slash commands: `/sessions`, `/resume 12`, `/new [标题]`,
 The per-turn knobs don't need a restart: `/set` (or `F5`) opens a picker
 where `Enter` toggles a capability, and typed forms set anything —
 `/set shell on`, `/set code off`, `/set vision`, `/set document on`,
-`/set max-steps 50`, `/set timeout 240`, `/set attempts 3`,
+`/set max-steps 50` (`off` = no cap, the default), `/set timeout 240`,
 `/set stream on`, `/set verbose`.
 Settings apply to the **next turn** (the running turn keeps its own tool
 set), stay session-scoped (nothing is written to the profile), and
@@ -339,14 +341,15 @@ turn's start instead of silently sending nothing.
 
 ### Extra capabilities
 
-The kernel ships these as bundles. Default policy: `--shell` is off until
-asked for, `--code` is on only where bubblewrap isolates it, and the
-analysis/ingress bundles are on out of the box:
+The kernel ships these as bundles. Default policy: every bundle is on out
+of the box — the execution surfaces included, since a coding turn is only
+as good as its verification loop — and each turns off with its `--no-*`
+flag or in-session `/set`:
 
 | Flag | Tools granted | Notes |
 | --- | --- | --- |
-| `--code` / `--no-code` | `run_code` / `run_file` | Python under bubblewrap when installed (passthrough otherwise); `doctor` shows which; **on by default under bwrap, off where it would run unsandboxed** (the verification loop needs it: pass `--code` on such hosts) |
-| `--shell` | `run_command` | Native bash/sh on Linux and macOS, PowerShell/cmd on Windows; runs with the current user's host permissions, is not sandboxed, and cannot be undone; **off by default** |
+| `--code` / `--no-code` | `run_code` / `run_file` | Python under bubblewrap when installed (passthrough otherwise); `doctor` shows which; **on by default** — isolated under bwrap, a plain subprocess with your authority elsewhere |
+| `--shell` / `--no-shell` | `run_command` | Native bash/sh on Linux and macOS, PowerShell/cmd on Windows; runs with the current user's host permissions, is not sandboxed, and cannot be undone; **on by default**, behind the kernel's dangerous-command guard (catastrophic commands never run; the destructive tier asks first) |
 | `--skills DIR` | `load_skill` | markdown skill library; defaults to `$LITHE_HOME/skills` when it exists, `--skills ""` disables |
 | `--download` / `--no-download` | `download_file` | SSRF-guarded, size-capped network fetch; **on by default** |
 | `--vision` / `--no-vision` | `image_info` / `analyze_image` | image probe is stdlib-only; analysis routes one vision call to the main endpoint; **on by default** |
@@ -354,14 +357,14 @@ analysis/ingress bundles are on out of the box:
 | `--document-format` | (dialect for `analyze_document`) | `inline-file` (OpenRouter family) / `files-api` (strict OpenAI upload) / `none` (probe only); default: profile field `document_format`, else provider preset |
 | `--max-cost USD` | (run budget) | the turn ends `budget_exceeded` once cumulative cost crosses it; on endpoints reporting no `usage.cost` add a profile `pricing` table (`{"prompt": 3, "completion": 15}` per 1M) — the preset providers' known prices work too |
 | `--max-tokens N` | (run budget) | cumulative token budget for the turn; `--max-output-tokens N` is the different per-call cap |
-| `--subagents` / `--no-subagents` | `delegate` / `delegate_parallel` | kernel delegation on the default roster — `researcher` (read-only lookup, gains vision/document tools with those flags), `coder` (file edits + `run_code` with `--code`), `operator` (`run_command`/`download_file`, present only with `--shell`/`--download`); children inherit the endpoint and budgets, parallel workers share one live cost ceiling; **on by default** (the roster reuses already-enabled tools only — no new powers); `/set subagents` toggles in-session |
+| `--subagents` / `--no-subagents` | `delegate` / `delegate_parallel` | kernel delegation on the default roster — `researcher` (read-only lookup, gains vision/document tools with those flags), `coder` (file edits + `run_code` with `--code`), `operator` (`run_command`/`download_file`, both on by default with it); children inherit the endpoint and budgets, parallel workers share one live cost ceiling; **on by default** (the roster reuses already-enabled tools only — no new powers); `/set subagents` toggles in-session |
 | `--mcp SPEC` | whatever the servers expose | JSON array/object or `@file` (env `LITHE_MCP`); stdio and streamable-http; failed servers degrade gracefully |
 
 ```bash
-$ lithe run --code "用 run_code 验证 results.csv 的行数"
-$ lithe run --document "总结 report.pdf 的结论，存到 NOTES.md"
-$ lithe run --subagents "先让 researcher 摸清 src 结构，再让 coder 分头改"
-$ lithe run --shell "检查当前目录的项目状态"
+$ lithe run "用 run_code 验证 results.csv 的行数"          # run_code is on by default
+$ lithe run --no-shell "总结 report.pdf 的结论，存到 NOTES.md"   # a read-only turn: no host commands
+$ lithe run "先让 researcher 摸清 src 结构，再让 coder 分头改"
+$ lithe run "检查当前目录的项目状态"                      # run_command, on by default
 $ lithe chat --skills ~/my-skills --mcp @~/mcp.json
 ```
 

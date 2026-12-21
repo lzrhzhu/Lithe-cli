@@ -1,5 +1,54 @@
 # Changelog
 
+## Unreleased
+
+The defaults round, the CLI's part — no new kernel needed: verified against
+lithe 0.4.6 (396 passed, 1 skipped) and against 0.2.3 alike (370 passed,
+27 skipped: the dependency floor stays `lithe>=0.2.2`, and both changes
+below reach the kernel only through what every version since has taken —
+an int step budget, the `sandbox` and `command` bundles). Two defaults
+move, each from opt-in to opt-out; `--max-steps 35` with `--no-shell` —
+plus `--no-code` on a host without bwrap — is a 0.4.5 turn again.
+
+- **A turn is no longer stopped at 35 steps** (`config`,
+  `agent.step_budget`, `workbench.settings`, the `--max-steps` flag). The
+  tool loop's step budget was 35 unless a flag or `/set` said otherwise: a
+  long turn ended with status `max_steps` (exit 3), the kernel's
+  "已达到最大步数" text, and its last step spent on a forced wrap-up. The
+  cap is opt-in now: `Config.max_steps` is `None` (no cap), `--max-steps N`
+  caps the loop at N steps, `--max-steps 0` is no cap like the omitted
+  flag, a negative count is refused at startup, and `/set max-steps` takes
+  `off` / `none` / `0` for no cap and a count for a cap (the `/set`
+  listing shows `off`, as the budget knobs do). A turn now ends by the
+  model's answer, Ctrl+C / Esc, or a run budget (`--max-cost` /
+  `--max-tokens`, off by default): the kernel's stuck-model guard only
+  nudges inside a repeated call's tool result and never ends the run, so a
+  budget is what bounds an unattended one. The kernel takes an int and
+  counts `range(1, max_steps + 1)` on every version the CLI supports
+  (`lithe>=0.2.2`), so "no cap" reaches it as `agent.UNLIMITED_STEPS`
+  (`sys.maxsize`) — a count no turn reaches, so the forced wrap-up step
+  never comes — and the dependency floor is unchanged.
+- **`run_code` / `run_file` / `run_command` are on by default** (`config`,
+  `cli_parser`, `agent`). `--code` used to come on only where `bwrap`
+  isolates it (`code_default()`, gone with its policy) and `--shell` only
+  when asked for, so a fresh install started a coding session with no way
+  to run a test, a linter or a type check, and the model shipped edits it
+  never ran. Every bundle is on out of the box now, each off with its
+  `--no-*` flag or in-session `/set`: `--code` / `--no-code` stays
+  tri-state, `--shell` becomes one too (`--no-shell` is new; `--shell`
+  still means on), a direct `Config()` and the CLI agree, and `lithe
+  doctor`'s sandbox line still says which backend `run_code` gets — bwrap
+  or passthrough. What that trusts the model with is unchanged, and on by
+  default from here: `run_command` runs with the user's authority,
+  unsandboxed and not undoable, behind the kernel's dangerous-command
+  guard (catastrophic commands never run; the destructive tier asks — a
+  y/n prompt on a TUI or a TTY, denied on a piped run), `run_code` is
+  isolated under bwrap and a plain subprocess elsewhere, and `/set shell
+  on` still restates the warning. The default `operator` worker gains
+  `run_command`, the system prompt asks for the verification loop and
+  carries `run_command`'s caution on every turn, and SECURITY.md's trust
+  boundary says so.
+
 ## 0.4.5 (2026-12-16)
 
 Paired with lithe 0.4.6 — the kernel whose effort tables became one layer

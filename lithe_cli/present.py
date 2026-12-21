@@ -54,7 +54,7 @@ class TuiState:
         self,
         model: str,
         workspace: str,
-        max_steps: int,
+        max_steps: int | None,
         todos: list[dict] | None = None,
         *,
         profile: str = "",

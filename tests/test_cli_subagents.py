@@ -106,9 +106,17 @@ def test_delegation_runs_and_records_child_messages(tmp_path, capsys):
 
 
 def test_roster_adapts_to_capability_flags(tmp_path):
+    # the default roster carries all three: shell and download are on
+    default = make_config(tmp_path, [])
+    default_reg = build_registry(default)
+    default_engine = register_subagents(
+        default, build_host(default, default_reg), default_reg)
+    assert default_engine.roster.ids() == ["researcher", "coder", "operator"]
+
     cfg = make_config(tmp_path, [])
     cfg.subagents = True
-    cfg.download = False  # download 现默认开启；这里验证不含 operator 的基线
+    # shell / download 现默认开启；这里验证两者都关时的基线不含 operator
+    cfg.shell, cfg.download = False, False
     reg = build_registry(cfg)
     host = build_host(cfg, reg)
     engine = register_subagents(cfg, host, reg)

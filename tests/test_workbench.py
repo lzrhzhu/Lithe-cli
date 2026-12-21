@@ -637,7 +637,9 @@ def test_set_bare_lists_current_values_and_opens_picker(tmp_path):
     wb = _wb(tmp_path, [])
     r = wb.dispatch("/set")
     text = "".join(t for _, t in r.messages)
-    assert "shell" in text and "max-steps" in text and "35" in text
+    assert "shell" in text and "max-steps" in text
+    row = next(t for _, t in r.messages if "max-steps" in t)
+    assert "off" in row and "不限" in row  # no step cap unless asked for
     assert r.overlay == "set"
 
 
@@ -645,14 +647,16 @@ def test_set_bool_toggle_and_explicit_values(tmp_path):
     wb = _wb(tmp_path, [])
     wb._tool_names = ["stale"]  # 预填缓存，翻转后必须失效
 
-    r = wb.dispatch("/set shell on")
+    r = wb.dispatch("/set shell off")  # 默认开启 → 显式关闭
+    assert wb.cfg.shell is False
+    assert r.messages[0][0] == "ok" and "下一轮生效" in r.messages[0][1]
+    assert wb._tool_names is None, "影响工具集的设置要清空 /tools 缓存"
+
+    r = wb.dispatch("/set shell")  # 不带值 = 切换（重新开启）
     assert wb.cfg.shell is True
     assert r.messages[0][0] == "ok" and "下一轮生效" in r.messages[0][1]
     assert any("不可撤销" in t for c, t in r.messages), "shell 开启要重述信任警示"
     assert wb._tool_names is None, "影响工具集的设置要清空 /tools 缓存"
-
-    r = wb.dispatch("/set shell")  # 不带值 = 切换
-    assert wb.cfg.shell is False
 
     # vision 等分析能力现在默认开启：先关再开，覆盖双向翻转
     r = wb.dispatch("/set vision 0")
@@ -672,8 +676,8 @@ def test_set_bool_toggle_and_explicit_values(tmp_path):
 
 def test_set_by_index_and_underscore_alias(tmp_path):
     wb = _wb(tmp_path, [])
-    r = wb.dispatch("/set 1 on")  # 序号 1 = shell
-    assert wb.cfg.shell is True
+    r = wb.dispatch("/set 1 off")  # 序号 1 = shell（默认开启，关掉才看得出解析到了它）
+    assert wb.cfg.shell is False
     r = wb.dispatch("/set max_steps 50")  # 下划线别名
     assert wb.cfg.max_steps == 50
     r = wb.dispatch("/set 99 on")
@@ -695,6 +699,32 @@ def test_set_numeric_validation(tmp_path):
     assert wb.cfg.max_steps == 50 and wb.cfg.timeout == 30.5
 
 
+def test_set_max_steps_off_is_no_cap(tmp_path):
+    """The step cap is opt-in: off / none / 0 clear it to None — the
+    default — and a count restores it; while it is cleared the kernel is
+    handed a budget no turn reaches."""
+    from lithe_cli.agent import UNLIMITED_STEPS, step_budget
+
+    wb = _wb(tmp_path, [])
+    assert wb.cfg.max_steps is None and step_budget(wb.cfg) == UNLIMITED_STEPS
+    r = wb.dispatch("/set max-steps 35")
+    assert wb.cfg.max_steps == 35 and r.messages[0][0] == "ok"
+    assert "off → 35" in r.messages[0][1]
+    r = wb.dispatch("/set max-steps off")
+    assert wb.cfg.max_steps is None and r.messages[0][0] == "ok"
+    assert "35 → off" in r.messages[0][1]
+    for word in ("none", "0"):
+        wb.dispatch("/set max-steps 35")
+        assert wb.dispatch(f"/set max-steps {word}").messages[0][0] == "ok"
+        assert wb.cfg.max_steps is None
+    assert step_budget(wb.cfg) == UNLIMITED_STEPS
+    # a negative count is refused and leaves the knob as it was
+    r = wb.dispatch("/set max-steps -1")
+    assert r.messages[0][0] == "err" and wb.cfg.max_steps is None
+    # off again on a cleared knob is the friendly no-change, not an error
+    assert wb.dispatch("/set max-steps off").messages[0][0] == "dim"
+
+
 def test_set_unknown_key_lists_available(tmp_path):
     wb = _wb(tmp_path, [])
     r = wb.dispatch("/set turbo on")
@@ -703,9 +733,15 @@ def test_set_unknown_key_lists_available(tmp_path):
 
 def test_set_tools_cache_reflected_in_next_tools_listing(tmp_path):
     wb = _wb(tmp_path, [])
-    wb.dispatch("/tools")                 # 填充缓存
-    assert wb._tool_names is not None and "run_command" not in wb._tool_names
-    wb.dispatch("/set shell on")          # 缓存失效
+    r = wb.dispatch("/tools")             # 填充缓存（shell 默认开启）
+    assert wb._tool_names is not None and "run_command" in wb._tool_names
+    assert "run_command" in r.messages[0][1]
+    wb.dispatch("/set shell off")         # 缓存失效
+    assert wb._tool_names is None
+    r = wb.dispatch("/tools")             # 重新派生，不含 shell 工具
+    assert "run_command" not in r.messages[0][1]
+    assert "run_code" in r.messages[0][1], "--shell 只管 run_command"
+    wb.dispatch("/set shell on")          # 缓存再次失效
     assert wb._tool_names is None
     r = wb.dispatch("/tools")             # 重新派生，包含 shell 工具
     assert "run_command" in r.messages[0][1]

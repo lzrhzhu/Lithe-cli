@@ -33,13 +33,14 @@ execution guards. The trust boundaries, and what sits on each:
   not a bug.
 - **Command execution is a speed bump, not a sandbox.** The kernel's
   dangerous-command classifier blocks the obvious catastrophic commands
-  before `run_command` runs, but it is a classifier: `--shell` runs with the
-  host user's authority, is **not sandboxed** and is **not undoable**.
-  Enable it only on a host and workspace you trust. `run_code` (`--code`)
-  runs under bubblewrap where `bwrap` is installed and **unsandboxed**
-  otherwise (`lithe doctor` shows which backend is in effect) — which is
-  why it is on by default only under bwrap: where it would run unsandboxed
-  it stays opt-in, and `--no-code` turns it off anywhere.
+  before `run_command` runs, but it is a classifier: `run_command` runs
+  with the host user's authority, is **not sandboxed** and is **not
+  undoable**. `run_code` runs under bubblewrap where `bwrap` is installed
+  and **unsandboxed** otherwise (`lithe doctor` shows which backend is in
+  effect). **Both are on by default** — a coding turn needs its
+  verification loop — so run lithe-cli only on a host and workspace you
+  trust, and pass `--no-shell` / `--no-code` (or `/set shell off` in a
+  session) on one you were merely asked to read.
 - **Workspace and downloads.** Workspace path sandboxing (every tool path
   resolves strictly inside the workspace) and the default deny set (`.env`,
   `.ssh`, `*.pem`, ...) come from the kernel (`lithe>=0.2.2` is the floor
@@ -62,8 +63,9 @@ same.
 
 - Anything that requires local access to the user's own account or machine
   (reading `~/.lithe` directly, a malicious workspace the user was talked
-  into running with `--shell` / `--code`, a compromised endpoint answering
-  with hostile tool calls on an unsandboxed host).
+  into running lithe-cli in — `run_command` / `run_code` are on by
+  default — or a compromised endpoint answering with hostile tool calls on
+  an unsandboxed host).
 
 ## Response
 

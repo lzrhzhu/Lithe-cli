@@ -374,7 +374,7 @@ def _cmd_doctor() -> int:
     print(ui.kv("sandbox", sandbox_line + (
         "；run_code 已启用（--no-code 关闭）" if cfg.code
         else "；--code 启用 run_code")))
-    command_line = "已启用（run_command 可执行主机命令）" if cfg.shell else "未启用（--shell 显式授权）"
+    command_line = "已启用（run_command 可执行主机命令）" if cfg.shell else "未启用（--shell 启用）"
     print(ui.kv("shell", command_line))
     caps = []
     caps.append("图像 ✓" if cfg.vision else "图像 ×")

@@ -62,13 +62,15 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument(
             "--code", action=argparse.BooleanOptionalAction, default=None,
             help="grant run_code/run_file (sandboxed Python; bwrap when "
-                 "available, passthrough otherwise); default: on where bwrap "
-                 "isolates it, off otherwise (--no-code / --code to force)",
+                 "available, passthrough otherwise); on by default "
+                 "(--no-code disables)",
         )
         sp.add_argument(
-            "--shell", action="store_true",
+            "--shell", action=argparse.BooleanOptionalAction, default=None,
             help="grant run_command (native shell with current-user host "
-                 "access); off by default",
+                 "access, not sandboxed, not undoable; the dangerous-command "
+                 "guard screens every call); on by default (--no-shell "
+                 "disables)",
         )
         sp.add_argument(
             "--skills", metavar="DIR",
@@ -131,8 +133,12 @@ def build_parser() -> argparse.ArgumentParser:
             help="skip the first-run endpoint wizard (fail hard "
             "when unconfigured instead of prompting)",
         )
-        sp.add_argument("--max-steps", type=int, default=35,
-                        help="tool-loop step budget (default: 35)")
+        sp.add_argument(
+            "--max-steps", type=int, default=None,
+            help="tool-loop step budget per turn: the run ends with status "
+                 "max_steps once it is used up (default: no cap; 0 = no "
+                 "cap)",
+        )
         sp.add_argument("--context-window", type=int, default=None,
                         help="model context window, for fullness gauges")
         sp.add_argument("--timeout", type=float, default=180.0,

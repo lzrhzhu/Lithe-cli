@@ -31,7 +31,7 @@ _SETTING_DEFS: list[tuple[str, str, str, str]] = [
     ("subagents", "subagents", "delegate / delegate_parallel（子代理委派）", "bool"),
     ("stream", "stream", "流式输出 token", "bool"),
     ("verbose", "verbose", "显示 usage / reasoning 事件", "bool"),
-    ("max-steps", "max_steps", "工具循环步数上限", "int"),
+    ("max-steps", "max_steps", "工具循环步数上限（off = 不限）", "int"),
     ("timeout", "timeout", "单次模型调用超时（秒）", "float"),
     ("attempts", "attempts", "模型调用重试次数", "int"),
     ("sleep-429", "sleep_429", "429 重试退避基数（秒）", "float"),
@@ -47,9 +47,10 @@ _SETTING_DEFS: list[tuple[str, str, str, str]] = [
 # or rendering knobs): flipping them invalidates the /tools cache.
 _TOOL_AFFECTING = {"shell", "code", "vision", "document", "download",
                    "subagents"}
-# Numeric knobs that accept "off"/"none" to clear back to None (unset),
-# and (for temperature) a zero value.
-_NULLABLE = {"temperature", "max-output-tokens", "max-cost", "max-tokens"}
+# Numeric knobs that accept "off"/"none" to clear back to None (unset —
+# for the step budget, no cap), and (for temperature) a zero value.
+_NULLABLE = {"temperature", "max-output-tokens", "max-cost", "max-tokens",
+             "max-steps"}
 _TRUTHY = {"on", "true", "1", "开"}
 _FALSY = {"off", "false", "0", "关"}
 # The reasoning levels offered where nothing says what the model takes;
@@ -172,8 +173,10 @@ class SettingMixin:
                         f"{ukey} 需要一个{'整数' if kind == 'int' else '数值'}"
                         "（off 清除）")
                     return result
+                if ukey == "max-steps" and new == 0:
+                    new = None  # 0 = no cap, the flag's spelling of off
                 # positivity, except temperature where 0 is a valid setting
-                if ukey != "temperature" and (
+                if new is not None and ukey != "temperature" and (
                         kind == "int" and new < 1 or kind == "float" and new <= 0):
                     result.say("err", f"{ukey} 必须为正数")
                     return result

@@ -48,6 +48,10 @@ def test_tools_command(tmp_path, capsys, monkeypatch):
         "image_info",
         "analyze_image",
         "document_info",
+        # 执行面（run_code / run_file / run_command）同样默认开启
+        "run_code",
+        "run_file",
+        "run_command",
     ):
         assert name in out, f"{name} missing from tools listing"
     # analyze_document 还需要档案/预设给出 document_format（inline-file /
@@ -58,9 +62,6 @@ def test_tools_command(tmp_path, capsys, monkeypatch):
                "--document-format", "inline-file"])
     assert rc == 0
     assert "analyze_document" in capsys.readouterr().out
-    # 执行面仍然默认关闭
-    assert "run_command" not in out
-    assert "run_code" not in out
 
 
 def test_tools_command_no_download(tmp_path, capsys):
@@ -121,28 +122,39 @@ def test_tools_command_with_code(tmp_path, capsys):
     assert "run_file" in out
 
 
-def test_code_default_follows_the_sandbox(tmp_path, monkeypatch, capsys):
-    """run_code is on by default only where bwrap isolates it: a plain
-    subprocess with the user's authority stays opt-in."""
+def test_execution_tools_are_on_by_default(tmp_path, capsys):
+    """run_code / run_file / run_command are granted unless asked off: a
+    fresh install used to leave the verification loop (--code, only under
+    bwrap) and the host shell (--shell) opt-in. The flags stay tri-state:
+    no flag is on, --no-* turns the bundle off."""
     from lithe_cli.cli_parser import build_parser
-    from lithe_cli.config import load_config
+    from lithe_cli.config import Config, load_config
     from lithe_cli.main import main
 
-    monkeypatch.setenv("LITHE_HOME", str(tmp_path / "home"))
-    monkeypatch.setattr("lithe_cli.config.code_default", lambda: True)
     tools = ["tools", "--workspace", str(tmp_path), "--store", str(tmp_path / "s")]
     assert main(tools) == 0
-    assert "run_code" in capsys.readouterr().out
-    assert main([*tools, "--no-code"]) == 0
-    assert "run_code" not in capsys.readouterr().out
-    # the parser's tri-state: no flag asks the host, a flag decides
-    args = build_parser().parse_args(["tools"])
-    assert load_config(args).code is True
-    assert load_config(build_parser().parse_args(["tools", "--no-code"])).code is False
+    out = capsys.readouterr().out
+    for name in ("run_code", "run_file", "run_command"):
+        assert name in out, f"{name} should be granted by default"
 
-    monkeypatch.setattr("lithe_cli.config.code_default", lambda: False)
-    assert load_config(args).code is False
-    assert load_config(build_parser().parse_args(["tools", "--code"])).code is True
+    assert main([*tools, "--no-code"]) == 0
+    out = capsys.readouterr().out
+    assert "run_code" not in out and "run_file" not in out
+    assert "run_command" in out, "--no-code leaves the shell alone"
+
+    assert main([*tools, "--no-shell"]) == 0
+    out = capsys.readouterr().out
+    assert "run_command" not in out
+    assert "run_code" in out, "--no-shell leaves run_code alone"
+
+    # the parser's tri-state: no flag is on, a flag decides
+    assert Config().code is True and Config().shell is True
+    args = build_parser().parse_args(["tools"])
+    assert load_config(args).code is True and load_config(args).shell is True
+    off = build_parser().parse_args(["tools", "--no-code", "--no-shell"])
+    assert load_config(off).code is False and load_config(off).shell is False
+    on = build_parser().parse_args(["tools", "--code", "--shell"])
+    assert load_config(on).code is True and load_config(on).shell is True
 
 
 def test_tools_command_with_skills(tmp_path, capsys):
@@ -381,11 +393,11 @@ def test_system_prompt_mentions_capabilities(tmp_path):
     from lithe_cli.agent import build_system_prompt
     from lithe_cli.config import Config
 
-    base = build_system_prompt(Config())
-    with_code = build_system_prompt(Config(code=True))
-    with_shell = build_system_prompt(Config(shell=True))
-    assert "run_code" in with_code and "run_code" not in base
-    assert "run_command" in with_shell and "run_command" not in base
+    # both execution surfaces are on by default, and each names itself
+    default = build_system_prompt(Config())
+    assert "run_code" in default and "run_command" in default
+    assert "run_code" not in build_system_prompt(Config(code=False))
+    assert "run_command" not in build_system_prompt(Config(shell=False))
 
 
 def test_system_prompt_asks_for_verification_with_the_enabled_tools():
@@ -395,11 +407,15 @@ def test_system_prompt_asks_for_verification_with_the_enabled_tools():
     def verify_line(prompt):
         return next(line for line in prompt.splitlines() if "改动代码后" in line)
 
-    assert "改动代码后" not in build_system_prompt(Config())
-    assert "用 run_code 运行" in verify_line(build_system_prompt(Config(code=True)))
-    assert "用 run_command 运行" in verify_line(build_system_prompt(Config(shell=True)))
+    assert "改动代码后" not in build_system_prompt(Config(code=False, shell=False))
+    assert "用 run_code 运行" in verify_line(
+        build_system_prompt(Config(code=True, shell=False)))
+    assert "用 run_command 运行" in verify_line(
+        build_system_prompt(Config(shell=True, code=False)))
     both = verify_line(build_system_prompt(Config(code=True, shell=True)))
     assert "用 run_command / run_code 运行" in both
+    # the default is both on
+    assert "用 run_command / run_code 运行" in verify_line(build_system_prompt(Config()))
 
 
 def test_system_prompt_carries_the_coding_discipline():
@@ -633,7 +649,7 @@ def test_system_prompt_carries_environment_facts(tmp_path):
     (tmp_path / "lithe").mkdir()
     (tmp_path / "lithe" / ".git").mkdir()
     (tmp_path / "notes").mkdir()
-    cfg = Config(workspace_dir=tmp_path)
+    cfg = Config(workspace_dir=tmp_path, shell=False)
     prompt = build_system_prompt(cfg)
     assert "宿主环境" in prompt
     assert "不是 git 仓库" in prompt
@@ -1304,6 +1320,51 @@ def test_config_reads_env_and_flags(monkeypatch, tmp_path):
     assert cfg.max_steps == 7
     assert cfg.store_dir == tmp_path / "s"
     assert cfg.has_endpoint
+
+
+def test_step_cap_is_opt_in(monkeypatch, tmp_path):
+    """A turn used to stop after 35 steps by default. The cap is opt-in
+    now: None — the default, and the flag's 0 — hands the kernel a budget
+    no turn reaches (it counts range(1, max_steps + 1) and takes an int on
+    every version the CLI supports), and a count caps the loop as before."""
+    from lithe_cli.agent import (UNLIMITED_STEPS, build_host, build_registry,
+                                 step_budget)
+
+    monkeypatch.setenv("LITHE_HOME", str(tmp_path / "home"))  # 无档案 → 结果与机器无关
+    monkeypatch.setenv(ENV_API_KEY, "sk-env")
+    monkeypatch.setenv(ENV_BASE_URL, "https://env.example/api")
+
+    class Args:
+        api_key = None
+        base_url = None
+        model = "m"
+        store = str(tmp_path / "s")
+        workspace = str(tmp_path / "ws")
+        user = None
+        stream = False
+        context_window = None
+        timeout = 60.0
+        attempts = 1
+        download = False
+        verbose = False
+
+    Args.max_steps = None
+    cfg = load_config(Args())
+    assert cfg.max_steps is None
+    assert UNLIMITED_STEPS > 35 and step_budget(cfg) == UNLIMITED_STEPS
+    host = build_host(cfg, build_registry(cfg))
+    assert host.max_steps == UNLIMITED_STEPS
+
+    Args.max_steps = 0  # the flag's spelling of no cap
+    assert load_config(Args()).max_steps is None
+    Args.max_steps = 35
+    cfg = load_config(Args())
+    assert cfg.max_steps == 35 and step_budget(cfg) == 35
+
+    Args.max_steps = -1  # a typo, refused loudly
+    with pytest.raises(SystemExit) as e:
+        load_config(Args())
+    assert "--max-steps" in str(e.value)
 
 
 def test_undo_plans_with_one_guard_verdict_per_action(tmp_path, monkeypatch):

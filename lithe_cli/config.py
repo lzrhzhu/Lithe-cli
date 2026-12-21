@@ -9,19 +9,17 @@ silently hitting some third-party URL. Resolution order is flag > env >
 interactive terminal a missing endpoint triggers the wizard instead of
 the refusal — see :mod:`lithe_cli.setup`.
 
-Capability flags (``--code`` is on only where bwrap really isolates it and
-``--shell`` is off unless asked for; the analysis/ingress bundles below
-default to ON and turn off with their ``--no-*`` flag or in-session
-``/set``):
+Capability flags (every bundle is on by default and turns off with its
+``--no-*`` flag or in-session ``/set``):
 
 - ``--code``       ``run_code`` / ``run_file`` tools (bwrap when available,
-                    passthrough otherwise); **on by default where bwrap
-                    isolates the run, off where it would be a plain
-                    subprocess with the user's authority** (see
-                    :func:`code_default`); ``--code`` forces it on,
-                    ``--no-code`` off;
+                    passthrough otherwise); **on by default** — isolated
+                    under bwrap, elsewhere a plain subprocess with the
+                    user's authority, which ``--no-code`` turns off;
 - ``--shell``      native ``run_command`` (host permissions, not sandboxed,
-                    not undoable); **off by default**;
+                    not undoable); **on by default**; the kernel's
+                    dangerous-command guard still screens every call
+                    (``--no-shell`` disables);
 - ``--download``   ``download_file`` (SSRF-guarded network fetch); on by
                     default, ``--no-download`` disables;
 - ``--skills DIR`` a markdown skill library (``load_skill`` tool); defaults
@@ -90,11 +88,10 @@ class Config:
     # document_format fills in when neither is set (inside build_llm, so
     # in-session profile switches re-resolve it). None = not explicit.
     document_format: str | None = None
-    # Capability bundles: the analysis/ingress ones default ON (--no-* to
-    # disable); shell defaults OFF, and code — a direct `Config()` — does
-    # too, while the CLI resolves it through code_default() (ON only where
-    # bwrap isolates it) — see the module docstring for the per-flag
-    # rationale.
+    # Capability bundles: all default ON (--no-* to disable) — the
+    # execution surfaces (code, shell) included, since a coding turn is
+    # only as good as its verification loop; see the module docstring for
+    # the per-flag rationale and what each one trusts the model with.
     document: bool = True
     # Subagent delegation (kernel bundles.subagents): grants delegate /
     # delegate_parallel on the CLI's default roster. ON by default — the
@@ -127,7 +124,12 @@ class Config:
     workspace_dir: Path = field(default_factory=lambda: Path.cwd())
     user_id: str = DEFAULT_USER
     stream: bool = False
-    max_steps: int = 35
+    # Tool-loop step budget per turn (kernel AgentHost ``max_steps``): the
+    # run ends with status "max_steps" once the model has taken this many
+    # steps. None — the default — caps nothing: a turn runs until the
+    # model answers, the user cancels, or a run budget (max_cost /
+    # max_total_tokens) ends it. --max-steps N caps it; 0 means no cap.
+    max_steps: int | None = None
     context_window: int | None = None
     timeout: float = 180.0
     attempts: int = 2
@@ -141,8 +143,8 @@ class Config:
     sleep_err: float = 1.0
     download: bool = True
     verbose: bool = False
-    code: bool = False
-    shell: bool = False
+    code: bool = True
+    shell: bool = True
     skills_dir: Path | None = None
     mcp_spec: str | None = None
     mcp_servers: list = field(default_factory=list)
@@ -195,18 +197,6 @@ def default_store_dir() -> Path:
 
 def default_skills_dir() -> Path:
     return lithe_home() / "skills"
-
-
-def code_default() -> bool:
-    """``run_code`` when nothing asked either way: ON only where bwrap would
-    isolate it. Elsewhere the runner is a plain subprocess with the user's
-    authority (``lithe.bundles.sandbox``), which stays opt-in — ``--code``
-    or ``/set code on`` — so a fresh install never hands the model
-    unsandboxed code execution over a workspace it was merely asked to read.
-    That is also the verification loop's price on such hosts: tests, lint
-    and type checks need an execution surface, so a coding session there
-    wants ``--code`` (or ``--shell``) by choice."""
-    return shutil.which("bwrap") is not None
 
 
 def load_mcp_spec(raw: str) -> list:
@@ -446,10 +436,18 @@ def load_config(args: Any) -> Config:
     # provider preset's default fills in inside build_llm (apply_preset
     # skips the None override), so in-session profile switches re-resolve.
     document_format = g("document_format", None) or saved.get("document_format")
-    # run_code: the flag decides when given (--code / --no-code); otherwise
-    # the host does (on only where bwrap isolates it).
+    # run_code / run_command: the flag decides when given (--code /
+    # --no-code, --shell / --no-shell); otherwise both are on.
     code = g("code", None)
-    code = code_default() if code is None else bool(code)
+    code = True if code is None else bool(code)
+    shell = g("shell", None)
+    shell = True if shell is None else bool(shell)
+    # Step budget: 0 means no cap, like the omitted flag; a negative count
+    # is a typo, not a run that may take no step at all.
+    max_steps = g("max_steps", None)
+    if max_steps is not None and max_steps < 0:
+        raise SystemExit("--max-steps 必须为非负整数（0 = 不限步数）。")
+    max_steps = max_steps or None
     return Config(
         api_key=(flag_key or os.environ.get(ENV_API_KEY) or saved.get("api_key")),
         base_url=base_url,
@@ -478,7 +476,7 @@ def load_config(args: Any) -> Config:
         workspace_dir=workspace_dir,
         user_id=g("user", None) or DEFAULT_USER,
         stream=g("stream", False),
-        max_steps=g("max_steps", 35),
+        max_steps=max_steps,
         context_window=g("context_window", None) or saved.get("context_window"),
         timeout=g("timeout", 180.0),
         attempts=g("attempts", 2),
@@ -487,7 +485,7 @@ def load_config(args: Any) -> Config:
         download=g("download", True),
         verbose=g("verbose", False),
         code=code,
-        shell=g("shell", False),
+        shell=shell,
         skills_dir=skills_dir,
         mcp_spec=mcp_raw,
         mcp_servers=load_mcp_spec(mcp_raw) if mcp_raw else [],

@@ -21,8 +21,10 @@ def _ctx() -> AgentContext:
 
 
 def test_guard_active_when_shell_enabled(tmp_path):
-    cfg = Config(store_dir=tmp_path / "s", workspace_dir=tmp_path / "ws",
-                 shell=True)
+    """Shell is on by default, so the guard is too: a fresh install never
+    exposes run_command without the classifier in front of it."""
+    cfg = Config(store_dir=tmp_path / "s", workspace_dir=tmp_path / "ws")
+    assert cfg.shell is True
     reg = build_registry(cfg)
     res = asyncio.run(reg.dispatch("run_command",
                                    {"command": "rm -rf /"}, _ctx()))
@@ -51,7 +53,8 @@ def test_guard_asks_injected_approver(tmp_path):
 
 
 def test_guard_absent_without_shell(tmp_path):
-    cfg = Config(store_dir=tmp_path / "s", workspace_dir=tmp_path / "ws")
+    cfg = Config(store_dir=tmp_path / "s", workspace_dir=tmp_path / "ws",
+                 shell=False)
     reg = build_registry(cfg)
     assert "run_command" not in reg.names()
 
