@@ -77,7 +77,7 @@ def test_wizard_shows_the_preset_s_notes(tmp_path, monkeypatch, capsys):
     ：向导一直在打印它，但拿的是剥掉 notes 的 get_preset，从 0.1.12 起就没打出来过。"""
     from lithe.bundles.providers import PRESETS
 
-    monkeypatch.setattr(setup.ui, "_width", 400)  # the notes fit on one line
+    monkeypatch.setattr(setup.ui, "_width", 1000)  # the notes fit on one line
     assert setup._preset("none") == {} and setup._preset("nope") == {}
     assert setup._preset("zai")["notes"] == PRESETS["zai"]["notes"]
 

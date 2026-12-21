@@ -146,7 +146,7 @@ def test_offer_takes_the_provider_in_any_case():
 
 def test_offer_falls_back_to_the_fixed_list_where_nothing_says():
     for cfg in (Config(), Config(model="glm-4.6"), Config(provider="zai"),
-                Config(provider="zai", model="glm-4.6"),
+                Config(provider="zai", model="glm-4v-flash"),  # an id no entry names
                 Config(provider="no-such-provider", model="m")):
         offer = effort_offer(cfg)
         assert not offer.per_model and offer.offered == FIXED
