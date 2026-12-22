@@ -3,7 +3,7 @@
 ## Supported versions
 
 Only the latest `0.x` line receives security fixes — currently the most
-recent `0.3.x` release. Older lines are not patched: upgrade first, then
+recent `0.4.x` release. Older lines are not patched: upgrade first, then
 report if the problem persists.
 
 ## Reporting a vulnerability
